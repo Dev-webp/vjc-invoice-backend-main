@@ -2,6 +2,7 @@
 // Calls NO existing code and NO WhatsApp: all alerts are in-system notifications.
 const recycleModel = require('../models/recycle.model');
 const ext = require('../models/recycle.ext.model');
+const relCtl = require('../models/recycle.release');
 
 const parseId = (v) => { const n = Number(v); return Number.isSafeInteger(n) && n > 0 ? n : null; };
 const deny = (res, code, message) => res.status(code).json({ success: false, message });
@@ -87,7 +88,10 @@ const alertFailure = async (kind, row, message) => {
 // GET /api/recycle/run?secret=XXX[&dry=1]   <- external cron (same style as /api/cron/sla-check)
 const run = async (req, res) => {
   if (process.env.CRON_SECRET && req.query.secret !== process.env.CRON_SECRET) return deny(res, 401, 'Unauthorized');
-  const dry = req.query.dry === '1';
+    // Section 13: release control. OFF = rollback switch (nothing runs). DRY-RUN = evaluates only, assigns nothing. LIVE = real recycling.
+  const rel = await relCtl.getRelease().catch(() => ({ mode: 'dry_run', pilot_departments: [] }));
+  if (rel.mode === 'off') return res.json({ success: true, paused: true, message: 'Recycling is switched OFF (rollback switch). Nothing was changed.' });
+  const dry = req.query.dry === '1' || rel.mode !== 'live';
   const out = {
     dry, checked: 0, queued: 0, eligible: 0, hold: 0, cooling: 0, exception: 0,
     recycled: 0, no_consultant: 0, deferred_outside_hours: 0, skipped: 0, errors: 0, reminders_due: 0, reminders_sent: 0,
@@ -110,7 +114,8 @@ const run = async (req, res) => {
       else if (c.state === 'exception') out.exception += 1;
       else if (c.state === 'eligible') {
         out.eligible += 1;
-        if (dry || done >= ctx.cfg.batch) continue;
+                if (dry || done >= ctx.cfg.batch) continue;
+        if (!relCtl.inPilot(rel, row.resolved_department_id)) { out.outside_pilot = (out.outside_pilot || 0) + 1; continue; }
         if (!inHours) { out.deferred_outside_hours += 1; continue; }
         try {
           const r = await recycleOne(row, ctx, 'auto_cron', null, bh);
@@ -577,6 +582,41 @@ const uat = async (req, res) => {
     res.json({ success: true, ...(await require('../models/recycle.uat').runAll()) });
   } catch (err) { fail(res, 'uat', err, 'Failed to run acceptance tests'); }
 };
+// ── Section 13: release control (Admin edits; Admin / MIS view) ──
+const releaseGet = async (req, res) => {
+  const a = await needView(req, res); if (!a) return;
+  if (a.level === 'manager') return deny(res, 403, 'Not allowed');
+  try {
+    const { departments } = await recycleModel.getRulesPayload();
+    res.json({ success: true, ...(await relCtl.getRelease()), departments, can_edit: a.level === 'admin' });
+  } catch (err) { fail(res, 'releaseGet', err, 'Failed to load release settings'); }
+};
+const releaseSave = async (req, res) => {
+  if (!(await needAdmin(req, res))) return;
+  try {
+    const b = req.body || {};
+    const note = String(b.note || '').trim();
+    if (note.length < 3) return deny(res, 400, 'A reason is mandatory (min 3 characters)');
+    const r = await relCtl.saveRelease(b, req.user.id);
+    if (r.error) return deny(res, 400, r.error);
+    const msg = `Recycling release mode changed by ${req.user?.name || `user #${req.user?.id}`}: ${r.value.mode.toUpperCase()}, ${r.value.pilot_departments.length ? `pilot teams: ${r.value.pilot_departments.join(', ')}` : 'all teams'}. Reason: ${note}`;
+    await logAudit(0, 'release_change', req, msg, r.value);
+    await ext.notifyRuleChange(req.user, msg);
+    res.json({ success: true, ...r.value });
+  } catch (err) { fail(res, 'releaseSave', err, 'Failed to save release settings'); }
+};
+const releasePreview = async (req, res) => {
+  const a = await needView(req, res); if (!a) return;
+  if (a.level === 'manager') return deny(res, 403, 'Not allowed');
+  try { res.json({ success: true, ...(await relCtl.preview()) }); }
+  catch (err) { fail(res, 'releasePreview', err, 'Failed to build the dry-run preview'); }
+};
+const releaseChecks = async (req, res) => {
+  const a = await needView(req, res); if (!a) return;
+  if (a.level === 'manager') return deny(res, 403, 'Not allowed');
+  try { res.json({ success: true, ...(await relCtl.checks()) }); }
+  catch (err) { fail(res, 'releaseChecks', err, 'Failed to run rollout checks'); }
+};
 const contactAllowed = async (req, res) => {
   try { res.json({ success: true, ...(await ext.checkContact(req.query.contact)) }); }
   catch (err) { fail(res, 'contactAllowed', err, 'Failed to check contact'); }
@@ -587,5 +627,6 @@ module.exports = {
   setHold, deadReason, setDepartment, suppress, release, recycleNow,
   logAttempt, attempts, myLeads, brief, deadPreview, markDead, deadSubmissions,
   control, controlList, report, reportExport, timeline, timelineExport, leadEvents, correctEvent,
-  health, analytics, notifications, readNotifications, contactAllowed, uat,
+   health, analytics, notifications, readNotifications, contactAllowed, uat,
+  releaseGet, releaseSave, releasePreview, releaseChecks,
 };

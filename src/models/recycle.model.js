@@ -1390,7 +1390,7 @@ const getLeadOwner = async (leadId) => {
   return r.rows[0] || null;
 };
 
-const listAttempts = async (leadId) => {
+const listAttempts = async (leadId, viewer = null) => {
   await ensureColumns();
   const [a, h] = await Promise.all([
     pool.query(
@@ -1400,6 +1400,14 @@ const listAttempts = async (leadId) => {
       `SELECT h.*, h.old_date::text AS old_date, h.new_date::text AS new_date, u.name AS actor_name FROM recycle_followup_history h LEFT JOIN users u ON u.id = h.actor_id
         WHERE h.lead_id = $1 ORDER BY h.id ASC`, [leadId]),
   ]);
+    if (viewer && !viewer.privileged) {
+    // AT-12: the consultant sees their own notes only; previous consultants' notes, names and reasons stay hidden
+    const own = (uid) => Number(uid) === Number(viewer.id);
+    return {
+      attempts: a.rows.map((x) => (own(x.actor_id) ? x : { ...x, note: null, actor_id: null, actor_name: 'Previous consultant', call_ref: null, reschedule_reason: null })),
+      followup_history: h.rows.map((x) => (own(x.actor_id) ? x : { ...x, reason: null, actor_id: null, actor_name: 'Previous consultant' })),
+    };
+  }
   return { attempts: a.rows, followup_history: h.rows };
 };
 
@@ -1474,6 +1482,6 @@ module.exports = {
   createAttempt, getLeadOwner, listAttempts, myLeads, getAnalytics,
   notify, notifyOnce, listNotifications, markNotificationsRead,
   startRun, finishRun, recordError, getHealth, getBrief, getTimeline,
-  addCompensatingEvent, getLeadEvents,
+    addCompensatingEvent, getLeadEvents, poolSql, SELECT_SQL,
   DEFAULT_BUSINESS_HOURS, resolveDepartments, todayIST, isDate, notesFlag, loadRules, registerSuppression,
 };

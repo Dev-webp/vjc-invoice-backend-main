@@ -415,7 +415,9 @@ const attempts = async (req, res) => {
     const id = parseId(req.params.id);
     if (!id) return deny(res, 400, 'Invalid lead ID');
     const lead = await ownOrView(req, res, id); if (!lead) return;
-    res.json({ success: true, lead: { id: lead.id, lead_name: lead.lead_name }, ...(await recycleModel.listAttempts(id)) });
+        const acc = await accessOf(req);
+    const viewer = { id: req.user.id, privileged: acc.level !== 'consultant' };
+    res.json({ success: true, lead: { id: lead.id, lead_name: lead.lead_name }, ...(await recycleModel.listAttempts(id, viewer)) });
   } catch (err) { fail(res, 'attempts', err, 'Failed to load attempts'); }
 };
 const brief = async (req, res) => {
@@ -567,6 +569,14 @@ const analytics = async (req, res) => {
 };
 
 // GET /api/recycle/contact-allowed?contact=... — any module sending customer messages can check consent / opt-out first
+// GET /api/recycle/uat — Section 12 acceptance self-check (READ-ONLY; Admin + MIS only)
+const uat = async (req, res) => {
+  try {
+    const a = await accessOf(req);
+    if (a.level !== 'admin' && a.level !== 'mis') return deny(res, 403, 'Not allowed');
+    res.json({ success: true, ...(await require('../models/recycle.uat').runAll()) });
+  } catch (err) { fail(res, 'uat', err, 'Failed to run acceptance tests'); }
+};
 const contactAllowed = async (req, res) => {
   try { res.json({ success: true, ...(await ext.checkContact(req.query.contact)) }); }
   catch (err) { fail(res, 'contactAllowed', err, 'Failed to check contact'); }
@@ -577,5 +587,5 @@ module.exports = {
   setHold, deadReason, setDepartment, suppress, release, recycleNow,
   logAttempt, attempts, myLeads, brief, deadPreview, markDead, deadSubmissions,
   control, controlList, report, reportExport, timeline, timelineExport, leadEvents, correctEvent,
-  health, analytics, notifications, readNotifications, contactAllowed,
+  health, analytics, notifications, readNotifications, contactAllowed, uat,
 };

@@ -10,6 +10,7 @@ router.get('/queue', verifyToken, c.queue);
 router.get('/suppressed', verifyToken, c.suppressed);
 router.get('/analytics', verifyToken, c.analytics);
 router.get('/health', verifyToken, c.health);
+router.get('/uat', verifyToken, c.uat);
 router.get('/control', verifyToken, c.control);
 router.get('/control/:card', verifyToken, c.controlList);
 router.get('/reports', verifyToken, c.report);

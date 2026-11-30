@@ -34,7 +34,7 @@ const DEAD_REASONS = {
   not_eligible: 'Not Eligible / Service Not Offered',
   do_not_contact: 'Do Not Contact / Opt-out',
 };
-const AUTO_SUPPRESS = { wrong_number: 'invalid_contact', duplicate: 'duplicate', do_not_contact: 'do_not_contact' };
+const AUTO_SUPPRESS = { wrong_number: 'invalid_contact', duplicate: 'duplicate', do_not_contact: 'do_not_contact', not_interested: 'disqualified' };
 
 // Contact attempt log (Section 05)
 const CHANNELS = { call: 'Call', whatsapp: 'WhatsApp', sms: 'SMS', email: 'Email', visit: 'Visit', other: 'Other' };
@@ -54,6 +54,10 @@ const TRIGGERS = [
   { key: 'cooldown_hours', label: 'Cooldown after each recycle (no new recycle during this time)', unit: 'hours', alwaysOn: true },
   { key: 'consultant_capacity', label: 'Routing: max active leads per consultant (capacity check)', unit: 'active leads' },
   { key: 'notify_admin_no_consultant', label: 'Routing: notify Admin (in-system) when no other eligible consultant exists', unit: 'on / off', noValue: true, globalOnly: true },
+  { key: 'auto_suppress_wrong_number', label: 'Suppression rule: Wrong Number / Invalid is suppressed automatically', unit: 'on / off', noValue: true, globalOnly: true },
+  { key: 'auto_suppress_duplicate', label: 'Suppression rule: Duplicate is suppressed automatically', unit: 'on / off', noValue: true, globalOnly: true },
+  { key: 'auto_suppress_dnc', label: 'Suppression rule: Do Not Contact / Opt-out is suppressed automatically', unit: 'on / off', noValue: true, globalOnly: true },
+  { key: 'auto_suppress_not_interested', label: 'Suppression rule: Not Interested (clear refusal) is suppressed automatically', unit: 'on / off', noValue: true, globalOnly: true },
   { key: 'notes_count_as_activity', label: 'Transition: also count existing notes / follow-ups as activity (turn OFF once consultants log attempts)', unit: 'on / off', noValue: true, globalOnly: true },
 ];
 const getDefaults = () => ({
@@ -69,8 +73,14 @@ const getDefaults = () => ({
   cooldown_hours: { enabled: true, value: (Number(process.env.RECYCLE_COOLING_DAYS) || 3) * 24 },
   consultant_capacity: { enabled: false, value: 30 },
   notify_admin_no_consultant: { enabled: true, value: 0 },
+  auto_suppress_wrong_number: { enabled: true, value: 0 },
+  auto_suppress_duplicate: { enabled: true, value: 0 },
+  auto_suppress_dnc: { enabled: true, value: 0 },
+  auto_suppress_not_interested: { enabled: true, value: 0 },
   notes_count_as_activity: { enabled: true, value: 0 },
 });
+// Admin: business hours (OFF by default = behaves 24x7 exactly as before). Days: 0=Sun..6=Sat, times in Asia/Kolkata.
+const DEFAULT_BUSINESS_HOURS = { enabled: false, days: [1, 2, 3, 4, 5, 6], start: '09:30', end: '18:30' };
 
 // Only ADDS columns / tables / triggers (IF NOT EXISTS). Existing columns and data are never changed.
 let ready = null;
@@ -186,6 +196,19 @@ const ensureColumns = () => {
         suppression_type VARCHAR(30) NOT NULL, effective_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), source VARCHAR(30) NOT NULL,
         authorized_override BOOLEAN NOT NULL DEFAULT false, expiry_if_valid TIMESTAMPTZ)`);
       await pool.query(`CREATE INDEX IF NOT EXISTS suppression_registry_key_idx ON suppression_registry (normalized_contact_key)`);
+      // ───── Sections 10/11: roles (team managers), staff eligibility, settings, Dead-reason log ─────
+      await pool.query(`CREATE TABLE IF NOT EXISTS recycle_managers (
+        user_id INTEGER NOT NULL, department_id INTEGER NOT NULL, created_by INTEGER, created_at TIMESTAMPTZ DEFAULT NOW(),
+        PRIMARY KEY (user_id, department_id))`);
+      await pool.query(`CREATE TABLE IF NOT EXISTS recycle_staff_eligibility (
+        department_id INTEGER NOT NULL, user_id INTEGER NOT NULL, eligible BOOLEAN NOT NULL DEFAULT true,
+        updated_by INTEGER, updated_at TIMESTAMPTZ DEFAULT NOW(), PRIMARY KEY (department_id, user_id))`);
+      await pool.query(`CREATE TABLE IF NOT EXISTS recycle_settings (
+        key VARCHAR(40) PRIMARY KEY, value JSONB NOT NULL, updated_by INTEGER, updated_at TIMESTAMPTZ DEFAULT NOW())`);
+      await pool.query(`CREATE TABLE IF NOT EXISTS recycle_dead_log (
+        id SERIAL PRIMARY KEY, lead_id INTEGER NOT NULL, cycle_no INTEGER NOT NULL DEFAULT 1, dead_reason VARCHAR(20) NOT NULL,
+        actor_id INTEGER, source VARCHAR(12) NOT NULL DEFAULT 'admin', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS recycle_dead_log_lead_idx ON recycle_dead_log (lead_id)`);
       // Spec-named read views over the records that already exist
       await pool.query(`CREATE OR REPLACE VIEW lead_activities AS
         SELECT a.id AS activity_id, a.lead_id, a.actor_id AS owner_id, a.channel, a.outcome,
@@ -204,14 +227,15 @@ const ensureColumns = () => {
         await pool.query(`
           CREATE OR REPLACE FUNCTION recycle_block_mutation() RETURNS trigger AS $fn$
           BEGIN
-            IF TG_OP = 'UPDATE' AND TG_TABLE_NAME = 'recycle_attempts'
-               AND OLD.attempted_at_utc IS NULL AND NEW.attempted_at_utc IS NOT NULL THEN
-              RETURN NEW;                                   -- one-time UTC back-fill only
+            IF TG_OP = 'UPDATE' AND TG_TABLE_NAME = 'recycle_attempts' THEN
+              IF OLD.attempted_at_utc IS NULL AND NEW.attempted_at_utc IS NOT NULL THEN
+                RETURN NEW;                                 -- one-time UTC back-fill only
+              END IF;
             END IF;
             RAISE EXCEPTION 'append-only record (%): add a compensating event instead of editing or deleting', TG_TABLE_NAME;
           END;
           $fn$ LANGUAGE plpgsql`);
-        for (const t of ['lead_events', 'recycle_events', 'recycle_status_history', 'recycle_audit', 'recycle_followup_history', 'recycle_attempts']) {
+        for (const t of ['lead_events', 'recycle_events', 'recycle_status_history', 'recycle_audit', 'recycle_followup_history', 'recycle_attempts', 'recycle_dead_log']) {
           await pool.query(`DROP TRIGGER IF EXISTS trg_${t}_append_only ON ${t}`);
           await pool.query(`CREATE TRIGGER trg_${t}_append_only BEFORE UPDATE OR DELETE ON ${t}
                             FOR EACH ROW EXECUTE FUNCTION recycle_block_mutation()`);
@@ -322,17 +346,22 @@ const ensureColumns = () => {
            WHERE l.assigned_to IS NOT NULL
              AND NOT EXISTS (SELECT 1 FROM lead_assignments a WHERE a.lead_id = l.id)`);
         await pool.query(`INSERT INTO suppression_registry (normalized_contact_key, lead_id, suppression_type, effective_at, source)
-          SELECT md5(right(regexp_replace(COALESCE(l.contact_number, ''), '\D', '', 'g'), 10)), l.id, l.suppress_reason,
+          SELECT md5(right(regexp_replace(COALESCE(l.contact_number, ''), '\\D', '', 'g'), 10)), l.id, l.suppress_reason,
                  COALESCE(l.suppressed_at, NOW()), 'imported'
             FROM leads l
            WHERE l.suppress_reason IS NOT NULL
-             AND length(regexp_replace(COALESCE(l.contact_number, ''), '\D', '', 'g')) >= 7
+             AND length(regexp_replace(COALESCE(l.contact_number, ''), '\\D', '', 'g')) >= 7
              AND NOT EXISTS (SELECT 1 FROM suppression_registry r WHERE r.lead_id = l.id)`);
         await pool.query(`INSERT INTO lead_holds (lead_id, hold_type, reason, start_at, until_at, status)
           SELECT l.id, 'manager', 'Imported from existing hold', NOW(), l.hold_until AT TIME ZONE current_setting('TimeZone'), 'active'
             FROM leads l
            WHERE l.hold_until IS NOT NULL AND l.hold_until > NOW()
              AND NOT EXISTS (SELECT 1 FROM lead_holds h WHERE h.lead_id = l.id)`);
+        await pool.query(`INSERT INTO recycle_dead_log (lead_id, cycle_no, dead_reason, actor_id, source, created_at)
+          SELECT a.lead_id, 1, a.details->>'reason', a.actor_id, 'admin', a.created_at AT TIME ZONE current_setting('TimeZone')
+            FROM recycle_audit a
+           WHERE a.action = 'dead_reason' AND a.details->>'reason' IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM recycle_dead_log)`);
         const empty = await pool.query(`SELECT NOT EXISTS (SELECT 1 FROM lead_events) AS empty`);
         if (empty.rows[0].empty) {
           const tz = `current_setting('TimeZone')`;
@@ -373,11 +402,20 @@ const getContext = async () => ({ cfg: getConfig(), rules: await loadRules() });
 
 const getRulesPayload = async () => {
   await ensureColumns();
-  const [d, r] = await Promise.all([
+  const [d, r, staff, elig, mgr, users, bh] = await Promise.all([
     pool.query(`SELECT id, name FROM departments ORDER BY id`),
     pool.query(`SELECT department_id, trigger_key, enabled, value FROM recycle_rules`),
+    pool.query(`SELECT ds.department_id, ds.staff_id AS user_id, u.name FROM department_staff ds JOIN users u ON u.id = ds.staff_id ORDER BY ds.department_id, u.name`),
+    pool.query(`SELECT department_id, user_id, eligible FROM recycle_staff_eligibility`),
+    pool.query(`SELECT user_id, department_id FROM recycle_managers`),
+    pool.query(`SELECT id, name FROM users ORDER BY name`),
+    pool.query(`SELECT value FROM recycle_settings WHERE key = 'business_hours'`),
   ]);
-  return { departments: d.rows, rules: r.rows, triggers: TRIGGERS, defaults: getDefaults() };
+  return {
+    departments: d.rows, rules: r.rows, triggers: TRIGGERS, defaults: getDefaults(),
+    staff: staff.rows, eligibility: elig.rows, managers: mgr.rows, users: users.rows,
+    business_hours: bh.rows[0]?.value || DEFAULT_BUSINESS_HOURS,
+  };
 };
 
 const saveRule = async (departmentId, key, enabled, value, userId) => {
@@ -574,7 +612,7 @@ const classify = (row, ctx) => {
     const dr = row.dead_reason;
     const label = DEAD_REASONS[dr] || dr;
     if (!dr) return { state: 'exception', reason: 'Dead reason not set (choose a reason in Dead reason)' };
-    if (AUTO_SUPPRESS[dr]) return { state: 'exception', reason: `${label}: contact not permitted - set a new reason or suppress again` };
+    if (AUTO_SUPPRESS[dr] && dr !== 'not_interested') return { state: 'exception', reason: `${label}: contact not permitted - set a new reason or suppress again` };
     if (dr === 'not_interested') return { state: 'exception', reason: 'Not Interested: customer refused - manager review / suppression, never auto-recycled' };
     if (dr === 'not_eligible') return { state: 'exception', reason: 'Not Eligible / Service Not Offered: disqualify or manager decision, no blind recycle' };
     if (dr === 'not_reachable' || dr === 'no_response') {
@@ -745,6 +783,7 @@ const poolSql = (o, cap) => `
    WHERE ds.department_id = $1
      AND ds.is_online = true
      AND ds.staff_id <> $2
+     AND NOT EXISTS (SELECT 1 FROM recycle_staff_eligibility e WHERE e.department_id = ds.department_id AND e.user_id = ds.staff_id AND e.eligible = false)
      ${o.meeting ? `AND ds.staff_id NOT IN (SELECT staff_id FROM staff_meeting_mode WHERE in_meeting = true AND updated_at >= CURRENT_DATE)` : ''}
      ${o.flags ? `AND ds.staff_id NOT IN (SELECT staff_id FROM agent_red_flags WHERE flag_date = CURRENT_DATE GROUP BY staff_id HAVING COUNT(*) >= 3)` : ''}
      ${cap ? `AND (SELECT COUNT(*) FROM leads x WHERE x.assigned_to = ds.staff_id AND x.status NOT IN ('Closed','Dead')) < $3` : ''}
@@ -803,10 +842,11 @@ const recycleLeadOnce = async (leadId, opts) => {
               hold_until = NULL, dead_reason = NULL,
               status = 'New', status_changed_at = NOW(),
               assigned_to = $4, department_id = $5, assigned_at = NOW(),
-              sla_deadline = NOW() + ($6::int * INTERVAL '1 minute'), red_flag_triggered = false,
+              sla_deadline = COALESCE(($7::timestamptz) AT TIME ZONE current_setting('TimeZone'), NOW() + ($6::int * INTERVAL '1 minute')),
+              red_flag_triggered = false,
               updated_at = NOW()
         WHERE id = $1`,
-      [leadId, newCycle, Math.round(opts.coolingHours ?? (opts.coolingDays ?? 3) * 24), staffId, opts.deptId, Math.round(opts.firstActionMinutes ?? 30)]
+      [leadId, newCycle, Math.round(opts.coolingHours ?? (opts.coolingDays ?? 3) * 24), staffId, opts.deptId, Math.round(opts.firstActionMinutes ?? 30), opts.slaDeadlineAt || null]
     );
     await client.query(
       `INSERT INTO lead_assignment_history (lead_id, assigned_to, assigned_by, reason) VALUES ($1, $2, NULL, $3)`,
@@ -870,6 +910,8 @@ const getAdminIds = async () => {
 };
 
 // ── Writes (admin actions; each is audited by the controller) ──
+// calendar "today" in Asia/Kolkata (never derive a date from toISOString(): it is UTC and can be one day off on an IST server)
+const todayIST = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 const isDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
 
 const setHold = async (leadId, { days = 0, until = null, note = null, actorId = null, evidenceRef = null }) => {
@@ -899,7 +941,7 @@ const setHold = async (leadId, { days = 0, until = null, note = null, actorId = 
   return row;
 };
 
-const setDeadReason = async (leadId, { reason, outcome, notes, date, duplicateOf, actorId }) => {
+const setDeadReason = async (leadId, { reason, outcome, notes, date, duplicateOf, actorId, allowAuto = null, source = 'admin' }) => {
   await ensureColumns();
   if (!DEAD_REASONS[reason]) return { error: 'Invalid reason' };
   let dupId = null;
@@ -912,7 +954,7 @@ const setDeadReason = async (leadId, { reason, outcome, notes, date, duplicateOf
   const needsDate = reason === 'budget' || reason === 'timing';
   const dateOk = (reason === 'no_response' || needsDate) && isDate(date);
   if (needsDate && !dateOk) return { error: 'Customer-confirmed follow-up date is required (YYYY-MM-DD)' };
-  const auto = AUTO_SUPPRESS[reason] || null;
+  const auto = AUTO_SUPPRESS[reason] && (!allowAuto || allowAuto[reason] !== false) ? AUTO_SUPPRESS[reason] : null;
   const noteText = (reason === 'wrong_number' ? 'Data correction needed: ' : '') + String(notes || '');
   const r = await pool.query(
     `UPDATE leads
@@ -938,6 +980,11 @@ const setDeadReason = async (leadId, { reason, outcome, notes, date, duplicateOf
     );
   }
   if (auto) await registerSuppression(leadId, auto, 'dead_reason', null);
+  await pool.query(
+    `INSERT INTO recycle_dead_log (lead_id, cycle_no, dead_reason, actor_id, source)
+     SELECT id, COALESCE(cycle_no, 1), $2, $3, $4 FROM leads WHERE id = $1`,
+    [leadId, reason, actorId || null, source]
+  );
   return { row: r.rows[0] };
 };
 
@@ -957,13 +1004,13 @@ const setDepartment = async (leadId, departmentId) => {
 const registerSuppression = async (leadId, type, source, expiryDate) => {
   await pool.query(
     `INSERT INTO suppression_registry (normalized_contact_key, lead_id, suppression_type, source, expiry_if_valid)
-     SELECT md5(right(regexp_replace(COALESCE(l.contact_number, ''), '\\D', '', 'g'), 10)), l.id, $2, $3,
+     SELECT md5(right(regexp_replace(COALESCE(l.contact_number, ''), '\\D', '', 'g'), 10)), l.id, $2::text, $3::text,
             CASE WHEN $4::text IS NULL THEN NULL ELSE ((($4::text)::date + 1)::timestamp AT TIME ZONE 'Asia/Kolkata') END
        FROM leads l
       WHERE l.id = $1
         AND length(regexp_replace(COALESCE(l.contact_number, ''), '\\D', '', 'g')) >= 7
         AND NOT EXISTS (SELECT 1 FROM suppression_registry r
-                         WHERE r.lead_id = l.id AND r.authorized_override = false AND r.suppression_type = $2)`,
+                         WHERE r.lead_id = l.id AND r.authorized_override = false AND r.suppression_type = $2::text)`,
     [leadId, type, source, isDate(expiryDate) ? expiryDate : null]
   );
 };
@@ -1139,7 +1186,7 @@ const parseCountries = (v) => {
   if (!v) return [];
   try { const a = JSON.parse(v); return Array.isArray(a) ? a.filter(Boolean) : []; } catch (_) { return String(v).split(',').map((x) => x.trim()).filter(Boolean); }
 };
-const getBrief = async (leadId) => {
+const getBrief = async (leadId, viewer = null) => {
   await ensureColumns();
   const lr = await pool.query(
     `SELECT id, lead_name, contact_number, alternate_contact_number, service_type, interested_countries::text AS countries,
@@ -1148,22 +1195,25 @@ const getBrief = async (leadId) => {
   const lead = lr.rows[0];
   if (!lead) return null;
   const [att, notes, fh, perm] = await Promise.all([
-    pool.query(`SELECT attempt_time AS at, channel, outcome, note, next_followup_date, customer_confirmed
+    pool.query(`SELECT attempt_time AS at, actor_id, channel, outcome, note, next_followup_date::text AS next_followup_date, customer_confirmed
                   FROM recycle_attempts WHERE lead_id = $1 ORDER BY id DESC LIMIT 50`, [leadId]),
-    pool.query(`SELECT created_at AS at, remark FROM lead_notes WHERE lead_id = $1 AND remark NOT LIKE '[Attempt%' ORDER BY id DESC LIMIT 50`, [leadId]),
-    pool.query(`SELECT changed_at AS at, old_date, new_date, source FROM recycle_followup_history WHERE lead_id = $1 ORDER BY id ASC`, [leadId]),
+    pool.query(`SELECT created_at AS at, remark, commented_by FROM lead_notes WHERE lead_id = $1 AND remark NOT LIKE '[Attempt%' ORDER BY id DESC LIMIT 50`, [leadId]),
+    pool.query(`SELECT changed_at AS at, old_date::text AS old_date, new_date::text AS new_date, source FROM recycle_followup_history WHERE lead_id = $1 ORDER BY id ASC`, [leadId]),
     pool.query(`SELECT created_at AS at, action, reason FROM recycle_audit
                  WHERE lead_id = $1 AND action IN ('suppress', 'release_suppression', 'hold', 'hold_release') ORDER BY id ASC`, [leadId]),
   ]);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayIST();
+  // AT-12: the consultant who receives the lead does not see previous consultants' free-text notes
+  // (facts stay visible: dates, channel, outcome, promises, restrictions). Admin / manager / MIS (viewer.privileged) see everything.
+  const mine = (uid) => !viewer || viewer.privileged || Number(uid) === Number(viewer.id);
   const latest = att.rows[0] || null;
-  const pendingRow = latest && latest.next_followup_date && new Date(latest.next_followup_date).toISOString().slice(0, 10) >= today ? latest : null;
+  const pendingRow = latest && latest.next_followup_date && latest.next_followup_date >= today ? latest : null;
   const restrictions = [];
   if (lead.suppress_reason) restrictions.push(SUPPRESS_REASONS[lead.suppress_reason] || lead.suppress_reason);
   if (lead.hold_until && new Date(lead.hold_until) > new Date()) restrictions.push(`Contact on hold until ${new Date(lead.hold_until).toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata' })}`);
   const history = [
-    ...att.rows.map((a) => ({ at: a.at, kind: 'attempt', channel: CHANNELS[a.channel] || a.channel, outcome: OUTCOMES[a.outcome] || a.outcome, note: a.note || null })),
-    ...notes.rows.map((n) => ({ at: n.at, kind: 'note', channel: null, outcome: null, note: n.remark })),
+    ...att.rows.map((a) => ({ at: a.at, kind: 'attempt', channel: CHANNELS[a.channel] || a.channel, outcome: OUTCOMES[a.outcome] || a.outcome, note: mine(a.actor_id) ? (a.note || null) : null })),
+    ...notes.rows.filter((n) => mine(n.commented_by)).map((n) => ({ at: n.at, kind: 'note', channel: null, outcome: null, note: n.remark })),
   ].sort((x, y) => new Date(y.at) - new Date(x.at)).slice(0, 60);
   return {
     label: 'Assigned Lead',
@@ -1176,7 +1226,7 @@ const getBrief = async (leadId) => {
       : { text: lead.status === 'New' ? 'Make first contact (due within 30 minutes) and log the attempt' : 'Contact the customer and log the attempt', date: null, customer_confirmed: false },
     promised_dates: fh.rows.map((h) => ({ at: h.at, date: h.new_date, rescheduled_from: h.old_date || null })),
     restrictions: { items: restrictions, permission_history: perm.rows.map((p) => ({ at: p.at, action: p.action, reason: p.reason })) },
-    earlier_context: [lead.dead_outcome, lead.dead_notes].filter(Boolean).join(' — ') || null,
+    earlier_context: [lead.dead_outcome, mine(null) ? lead.dead_notes : null].filter(Boolean).join(' — ') || null,
     interaction_history: history,
   };
 };
@@ -1191,9 +1241,11 @@ const getTimeline = async (leadId) => {
       WHERE l.id = $1`, [leadId]);
   const lead = lr.rows[0];
   if (!lead) return null;
-  const [asg, ev, st, au, at, fu, nc] = await Promise.all([
+  const [asg, ev, st, au, at, fu, nc, ds] = await Promise.all([
     pool.query(`SELECT h.assigned_date AS at, h.reason, u.name AS owner FROM lead_assignment_history h LEFT JOIN users u ON u.id = h.assigned_to WHERE h.lead_id = $1`, [leadId]),
-    pool.query(`SELECT e.created_at AS at, e.cycle_no, e.routing_reason, o.name AS old_owner, n.name AS new_owner, a.name AS actor
+    pool.query(`SELECT e.created_at AS at, e.cycle_no, e.routing_reason,
+                       (SELECT a2.routing_rule_version FROM lead_assignments a2 WHERE a2.lead_id = e.lead_id AND a2.cycle_no = e.cycle_no AND a2.assignment_method <> 'system' ORDER BY a2.assignment_id DESC LIMIT 1) AS rule_version,
+                       o.name AS old_owner, n.name AS new_owner, a.name AS actor
                   FROM recycle_events e LEFT JOIN users o ON o.id = e.old_owner LEFT JOIN users n ON n.id = e.new_owner LEFT JOIN users a ON a.id = e.actor_id
                  WHERE e.lead_id = $1`, [leadId]),
     pool.query(`SELECT changed_at AS at, old_status, new_status FROM recycle_status_history WHERE lead_id = $1`, [leadId]),
@@ -1201,11 +1253,13 @@ const getTimeline = async (leadId) => {
     pool.query(`SELECT a.attempt_time AS at, a.channel, a.outcome, a.note, a.cycle_no, u.name AS actor FROM recycle_attempts a LEFT JOIN users u ON u.id = a.actor_id WHERE a.lead_id = $1`, [leadId]),
     pool.query(`SELECT h.changed_at AS at, h.old_date, h.new_date, h.reason, h.source, u.name AS actor FROM recycle_followup_history h LEFT JOIN users u ON u.id = h.actor_id WHERE h.lead_id = $1`, [leadId]),
     pool.query(`SELECT COUNT(*)::int AS c FROM lead_notes WHERE lead_id = $1`, [leadId]),
+    pool.query(`SELECT e.occurred_at_utc AS at, e.reason, a.name AS actor FROM lead_events e LEFT JOIN users a ON a.id = e.actor_id
+                 WHERE e.lead_id = $1 AND e.event_type = 'dead_submission'`, [leadId]),
   ]);
   const fd = (v) => (v ? new Date(v).toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata' }) : '-');
   const events = [{ at: lead.created_at, type: 'created', title: 'Lead created', detail: null, actor: null }];
   asg.rows.forEach((r) => events.push({ at: r.at, type: 'assignment', title: `Assigned to ${r.owner || '-'}`, detail: r.reason || null, actor: null }));
-  ev.rows.forEach((r) => events.push({ at: r.at, type: 'recycle', title: `Recycled — cycle ${r.cycle_no}: ${r.old_owner || '-'} → ${r.new_owner || '-'}`, detail: `routing: ${r.routing_reason || '-'}`, actor: r.actor }));
+  ev.rows.forEach((r) => events.push({ at: r.at, type: 'recycle', cycle: Number(r.cycle_no), title: `Recycled — cycle ${r.cycle_no}: ${r.old_owner || '-'} → ${r.new_owner || '-'}`, detail: `routing: ${r.routing_reason || '-'} · rule version: ${r.rule_version ?? '-'}`, actor: r.actor }));
   st.rows.forEach((r) => events.push({ at: r.at, type: 'status', title: `Status: ${r.old_status || '-'} → ${r.new_status || '-'}`, detail: null, actor: null }));
   au.rows.forEach((r) => events.push({
     at: r.at, type: 'override',
@@ -1214,7 +1268,7 @@ const getTimeline = async (leadId) => {
     actor: r.actor,
   }));
   at.rows.forEach((r) => events.push({
-    at: r.at, type: 'attempt', title: `Contact attempt (cycle ${r.cycle_no}): ${CHANNELS[r.channel] || r.channel} — ${OUTCOMES[r.outcome] || r.outcome}`,
+    at: r.at, type: 'attempt', cycle: Number(r.cycle_no), title: `Contact attempt (cycle ${r.cycle_no}): ${CHANNELS[r.channel] || r.channel} — ${OUTCOMES[r.outcome] || r.outcome}`,
     detail: r.note || null, actor: r.actor,
   }));
   fu.rows.forEach((r) => events.push({
@@ -1222,7 +1276,12 @@ const getTimeline = async (leadId) => {
     title: r.old_date ? `Follow-up rescheduled ${fd(r.old_date)} → ${fd(r.new_date)}` : `Follow-up set for ${fd(r.new_date)}`,
     detail: r.reason || null, actor: r.actor,
   }));
+  ds.rows.forEach((r) => events.push({ at: r.at, type: 'status', title: 'Dead submitted by consultant', detail: r.reason || null, actor: r.actor }));
   events.sort((a, b) => new Date(a.at) - new Date(b.at));
+  let cyc = 1;                                   // cycle number in force at each event
+  events.forEach((e) => {
+    if (e.type === 'recycle') { cyc = Number(e.cycle) || cyc; e.cycle = cyc; } else if (!e.cycle) e.cycle = cyc;
+  });
   const prior = [...new Set(ev.rows.map((r) => r.old_owner).filter(Boolean))];
   return {
     lead: { id: lead.id, name: lead.lead_name, status: lead.status, department: lead.department },
@@ -1256,7 +1315,7 @@ const createAttempt = async (leadId, actor, b) => {
   if (dur !== null && (!Number.isFinite(dur) || dur < 0 || dur > 86400)) return { error: 'Duration must be between 0 and 86400 seconds' };
   const nextDate = b.next_followup_date || null;
   if (nextDate && !isDate(nextDate)) return { error: 'Follow-up date must be YYYY-MM-DD' };
-  if (nextDate && nextDate < new Date().toISOString().slice(0, 10)) return { error: 'Follow-up date cannot be in the past' };
+  if (nextDate && nextDate < todayIST()) return { error: 'Follow-up date cannot be in the past' };
   if (b.outcome === 'callback' && !nextDate) return { error: 'Callback requested: enter the next follow-up date' };
   const confirmed = !!b.customer_confirmed && !!nextDate;
 
@@ -1272,10 +1331,10 @@ const createAttempt = async (leadId, actor, b) => {
     }
     // reschedule rule: keep the original date and every change; a changed date needs a reason
     const prev = await client.query(
-      `SELECT next_followup_date FROM recycle_attempts WHERE lead_id = $1 AND cycle_no = $2 ORDER BY id DESC LIMIT 1`,
+      `SELECT next_followup_date::text AS next_followup_date FROM recycle_attempts WHERE lead_id = $1 AND cycle_no = $2 ORDER BY id DESC LIMIT 1`,
       [leadId, lead.cycle_no]
     );
-    const prevDate = prev.rows[0]?.next_followup_date ? new Date(prev.rows[0].next_followup_date).toISOString().slice(0, 10) : null;
+    const prevDate = prev.rows[0]?.next_followup_date || null;
     const reason = String(b.reschedule_reason || '').trim();
     const isReschedule = !!(prevDate && nextDate && prevDate !== nextDate);
     if (isReschedule && reason.length < 3) {
@@ -1335,10 +1394,10 @@ const listAttempts = async (leadId) => {
   await ensureColumns();
   const [a, h] = await Promise.all([
     pool.query(
-      `SELECT a.*, u.name AS actor_name FROM recycle_attempts a LEFT JOIN users u ON u.id = a.actor_id
+      `SELECT a.*, a.next_followup_date::text AS next_followup_date, u.name AS actor_name FROM recycle_attempts a LEFT JOIN users u ON u.id = a.actor_id
         WHERE a.lead_id = $1 ORDER BY a.id DESC`, [leadId]),
     pool.query(
-      `SELECT h.*, u.name AS actor_name FROM recycle_followup_history h LEFT JOIN users u ON u.id = h.actor_id
+      `SELECT h.*, h.old_date::text AS old_date, h.new_date::text AS new_date, u.name AS actor_name FROM recycle_followup_history h LEFT JOIN users u ON u.id = h.actor_id
         WHERE h.lead_id = $1 ORDER BY h.id ASC`, [leadId]),
   ]);
   return { attempts: a.rows, followup_history: h.rows };
@@ -1346,21 +1405,26 @@ const listAttempts = async (leadId) => {
 
 const myLeads = async (userId) => {
   await ensureColumns();
+  const flag = notesFlag(await loadRules());
   const r = await pool.query(
     `SELECT l.id, l.lead_name, l.contact_number, l.status, COALESCE(l.cycle_no, 1) AS cycle_no,
+            EXTRACT(EPOCH FROM (NOW() - l.created_at)) / 86400 AS lead_age_days,
             (SELECT COUNT(*) FROM recycle_attempts a WHERE a.lead_id = l.id)::int AS attempts,
             (SELECT MAX(a.attempt_time) FROM recycle_attempts a WHERE a.lead_id = l.id) AS last_attempt_at,
-            pf.next_followup_date, pf.customer_confirmed
+            pf.next_followup_date, pf.customer_confirmed,
+            COALESCE(pf.next_followup_date,
+              CASE WHEN $2::boolean THEN (SELECT MIN(n.reminder_date)::text FROM lead_notes n
+                    WHERE n.lead_id = l.id AND n.add_to_reminder = true AND COALESCE(n.dismissed, false) = false) END) AS followup_date
        FROM leads l
        LEFT JOIN LATERAL (
-         SELECT next_followup_date, customer_confirmed FROM recycle_attempts
+         SELECT next_followup_date::text AS next_followup_date, customer_confirmed FROM recycle_attempts
           WHERE lead_id = l.id AND cycle_no = COALESCE(l.cycle_no, 1) ORDER BY id DESC LIMIT 1) pf ON true
       WHERE l.assigned_to = $1 AND l.suppress_reason IS NULL AND l.status <> 'Closed'
       ORDER BY l.updated_at DESC
       LIMIT 500`,
-    [userId]
+    [userId, flag]
   );
-  return r.rows;
+  return r.rows.map((x) => ({ ...x, lead_age_days: Math.floor(Number(x.lead_age_days) || 0) }));
 };
 
 // ── Section 05: manager analytics flags (patterns only — never an accusation) ──
@@ -1411,4 +1475,5 @@ module.exports = {
   notify, notifyOnce, listNotifications, markNotificationsRead,
   startRun, finishRun, recordError, getHealth, getBrief, getTimeline,
   addCompensatingEvent, getLeadEvents,
+  DEFAULT_BUSINESS_HOURS, resolveDepartments, todayIST, isDate, notesFlag, loadRules, registerSuppression,
 };

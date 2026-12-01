@@ -100,7 +100,10 @@ const ensureColumns = () => {
         ADD COLUMN IF NOT EXISTS dead_reason VARCHAR(20),
         ADD COLUMN IF NOT EXISTS dead_outcome VARCHAR(120),
         ADD COLUMN IF NOT EXISTS dead_notes VARCHAR(255),
-        ADD COLUMN IF NOT EXISTS duplicate_of INTEGER`);
+                ADD COLUMN IF NOT EXISTS duplicate_of INTEGER,
+        ADD COLUMN IF NOT EXISTS legacy_original_status VARCHAR(30),
+        ADD COLUMN IF NOT EXISTS migration_state VARCHAR(30),
+        ADD COLUMN IF NOT EXISTS legacy_batch_id VARCHAR(40)`);
       await pool.query(`CREATE TABLE IF NOT EXISTS recycle_rules (
         id SERIAL PRIMARY KEY, department_id INTEGER, trigger_key VARCHAR(40) NOT NULL,
         enabled BOOLEAN NOT NULL DEFAULT true, value INTEGER NOT NULL DEFAULT 0,
@@ -561,7 +564,8 @@ const getCandidates = async (onlyId = null, rules = null) => {
      WHERE l.status IN ('Warm','Cold','Dead')
        AND l.assigned_to IS NOT NULL
        AND l.suppress_reason IS NULL
-       AND reg.reg_lead_id IS NULL
+             AND reg.reg_lead_id IS NULL
+       AND (l.migration_state IS NULL OR l.migration_state = 'activated')
        ${idClause}
      ORDER BY l.updated_at ASC`,
     params

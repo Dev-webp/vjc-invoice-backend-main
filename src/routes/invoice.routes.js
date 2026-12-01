@@ -10,6 +10,10 @@ router.put('/:id/approve', verifyToken, chairmanOnly, invoiceController.approveB
 router.put('/:id/reject',  verifyToken, chairmanOnly, invoiceController.rejectById);   // NEW
 
 router.get('/',    verifyToken, invoiceController.getAll);           // ← ADD
+
+// CSV Export Routes - must be before /:id routes
+router.get('/export/csv', verifyToken, invoiceController.exportCSV);
+
 router.get('/:id/download-pdf', verifyToken, invoiceController.downloadPdf);
 router.get('/:id/download-agreement-pdf', verifyToken, invoiceController.downloadAgreementPdf);   // NEW
 router.get('/:id/view-pdf', verifyToken, invoiceController.viewPdfById);   // NEW

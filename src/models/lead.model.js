@@ -1,5 +1,35 @@
 const pool = require('../config/db');
 
+let leadFollowupsTableReady;
+const ensureLeadFollowupsTable = () => {
+  if (!leadFollowupsTableReady) {
+    leadFollowupsTableReady = (async () => {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS lead_followups (
+          id SERIAL PRIMARY KEY,
+          lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          remark TEXT NOT NULL,
+          followup_date DATE NOT NULL,
+          followup_time TIME NOT NULL,
+          done BOOLEAN NOT NULL DEFAULT false,
+          completion_remark TEXT,
+          completed_at TIMESTAMPTZ,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
+      await pool.query(`
+        CREATE INDEX IF NOT EXISTS lead_followups_lead_date_idx
+        ON lead_followups (lead_id, followup_date)
+      `);
+    })().catch((err) => {
+      leadFollowupsTableReady = null;
+      throw err;
+    });
+  }
+  return leadFollowupsTableReady;
+};
+
 // ── Create a new lead / enquiry ─────────────────────────────────────────────
 const createLead = async (data, createdBy) => {
   const {
@@ -46,21 +76,82 @@ const createLead = async (data, createdBy) => {
 // ── Get all leads — role aware ──────────────────────────────────────────────
 // Chairman / Admin -> sees everything
 // Employee         -> sees only leads created by them OR assigned to them
-const getAllLeads = async ({ role, userId, filters = {} }) => {
+const getAllLeads = async ({ role, userId, filters = {}, includeHistory = false, pagination }) => {
+  if (
+    includeHistory ||
+    filters.employeeIds?.length ||
+    filters.followup ||
+    filters.followupDate
+  ) {
+    await ensureLeadFollowupsTable();
+  }
+
   const values = [];
   const conditions = [];
 
   // NEW — unassigned leads belong in "Pending Assignment" only, never here
   conditions.push(`l.assigned_to IS NOT NULL`);
+  if (filters.excludeDead) conditions.push(`l.status <> 'Dead'`);
 
 if (role !== 'chairman' && role !== 'mis-executive') {
     values.push(userId, userId);
     conditions.push(`(l.created_by = $${values.length - 1} OR l.assigned_to = $${values.length})`);
   }
 
-  if (filters.status) {
+  if (filters.statuses?.length) {
+    values.push(filters.statuses);
+    conditions.push(`l.status = ANY($${values.length}::text[])`);
+  } else if (filters.status) {
     values.push(filters.status);
     conditions.push(`l.status = $${values.length}`);
+  }
+  if (filters.employeeIds?.length) {
+    values.push(filters.employeeIds);
+    conditions.push(`(
+      l.assigned_to = ANY($${values.length}::int[])
+      OR l.created_by = ANY($${values.length}::int[])
+      OR EXISTS (
+        SELECT 1 FROM lead_notes ef
+        WHERE ef.lead_id = l.id AND ef.commented_by = ANY($${values.length}::int[])
+      )
+      OR EXISTS (
+        SELECT 1 FROM lead_followups ef
+        WHERE ef.lead_id = l.id AND ef.created_by = ANY($${values.length}::int[])
+      )
+    )`);
+  }
+  if (filters.serviceCategory === 'study' || filters.serviceCategory === 'immigration') {
+    values.push(filters.serviceCategory === 'study' ? '%study%' : '%immigra%');
+    conditions.push(`(l.service_type ILIKE $${values.length} OR d.name ILIKE $${values.length})`);
+  }
+  if (filters.department) {
+    values.push(filters.department);
+    conditions.push(`d.name = $${values.length}`);
+  }
+  if (filters.followup === 'with') {
+    conditions.push(`(
+      EXISTS (SELECT 1 FROM lead_notes fn WHERE fn.lead_id = l.id)
+      OR EXISTS (SELECT 1 FROM lead_followups fn WHERE fn.lead_id = l.id)
+    )`);
+  } else if (filters.followup === 'without') {
+    conditions.push(`(
+      NOT EXISTS (SELECT 1 FROM lead_notes fn WHERE fn.lead_id = l.id)
+      AND NOT EXISTS (SELECT 1 FROM lead_followups fn WHERE fn.lead_id = l.id)
+    )`);
+  }
+  if (filters.followupDate) {
+    values.push(filters.followupDate);
+    conditions.push(`(
+      EXISTS (
+        SELECT 1 FROM lead_notes fn
+        WHERE fn.lead_id = l.id
+          AND (fn.created_at::date = $${values.length}::date OR fn.reminder_date = $${values.length}::date)
+      )
+      OR EXISTS (
+        SELECT 1 FROM lead_followups fn
+        WHERE fn.lead_id = l.id AND fn.followup_date = $${values.length}::date
+      )
+    )`);
   }
   if (filters.source) {
     values.push(filters.source);
@@ -83,16 +174,68 @@ if (role !== 'chairman' && role !== 'mis-executive') {
 
   const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
-  const result = await pool.query(
-    `SELECT l.*,
-            (SELECT COUNT(*) FROM lead_notes n WHERE n.lead_id = l.id) AS notes_count,
-            cb.name AS created_by_name,
-            ab.name AS assigned_by_name,
-            at.name AS assigned_to_name
+  const historyColumns = includeHistory
+    ? `,
+            (SELECT n.remark FROM lead_notes n WHERE n.lead_id = l.id
+             ORDER BY n.created_at DESC, n.id DESC LIMIT 1) AS latest_feedback,
+            (SELECT string_agg(
+               to_char(n.created_at, 'YYYY-MM-DD HH24:MI') || ' — ' ||
+               COALESCE(u.name, 'Unknown') || ': ' || n.remark,
+               E'\\n' ORDER BY n.created_at DESC, n.id DESC
+             )
+             FROM lead_notes n
+             LEFT JOIN users u ON u.id = n.commented_by
+             WHERE n.lead_id = l.id) AS followup_history,
+            (SELECT string_agg(
+               to_char(f.followup_date, 'YYYY-MM-DD') || ' ' ||
+               to_char(f.followup_time, 'HH24:MI') || ' — ' ||
+               COALESCE(u.name, 'Unknown') || ': ' || f.remark ||
+               CASE WHEN f.done AND f.completion_remark IS NOT NULL
+                 THEN ' (Completed: ' || f.completion_remark || ')' ELSE '' END,
+               E'\\n' ORDER BY f.followup_date DESC, f.followup_time DESC, f.created_at DESC
+             )
+             FROM lead_followups f
+             LEFT JOIN users u ON u.id = f.created_by
+             WHERE f.lead_id = l.id) AS scheduled_followup_history`
+    : '';
+
+  const joins = `
      FROM leads l
      LEFT JOIN users cb ON cb.id = l.created_by
      LEFT JOIN users ab ON ab.id = l.assigned_by
      LEFT JOIN users at ON at.id = l.assigned_to
+     LEFT JOIN departments d ON d.id = l.department_id`;
+
+  if (pagination) {
+    const countResult = await pool.query(
+      `SELECT COUNT(*) AS total ${joins} ${whereClause}`,
+      values
+    );
+    const pageValues = [...values, pagination.limit, pagination.offset];
+    const result = await pool.query(
+      `SELECT l.*,
+            (SELECT COUNT(*) FROM lead_notes n WHERE n.lead_id = l.id) AS notes_count
+            ${historyColumns},
+            cb.name AS created_by_name,
+            ab.name AS assigned_by_name,
+            at.name AS assigned_to_name
+           ${joins}
+           ${whereClause}
+           ORDER BY l.created_at DESC
+           LIMIT $${pageValues.length - 1} OFFSET $${pageValues.length}`,
+      pageValues
+    );
+    return { leads: result.rows, total: Number(countResult.rows[0].total) };
+  }
+
+  const result = await pool.query(
+    `SELECT l.*,
+            (SELECT COUNT(*) FROM lead_notes n WHERE n.lead_id = l.id) AS notes_count
+            ${historyColumns},
+            cb.name AS created_by_name,
+            ab.name AS assigned_by_name,
+            at.name AS assigned_to_name
+     ${joins}
      ${whereClause}
      ORDER BY l.created_at DESC`,
     values
@@ -103,6 +246,135 @@ if (role !== 'chairman' && role !== 'mis-executive') {
 const getLeadById = async (id) => {
   const result = await pool.query('SELECT * FROM leads WHERE id = $1', [id]);
   return result.rows[0];
+};
+
+const getLeadFollowups = async (leadId) => {
+  await ensureLeadFollowupsTable();
+  const result = await pool.query(
+    `SELECT f.id, f.lead_id, 'followup'::text AS source, f.created_by,
+            f.remark, f.followup_date AS reminder_date, f.followup_time AS reminder_time,
+            f.done, f.completion_remark, f.created_at,
+            u.name AS created_by_name, NULL::text AS commented_by_name
+     FROM lead_followups f
+     LEFT JOIN users u ON u.id = f.created_by
+     WHERE f.lead_id = $1
+
+     UNION ALL
+
+     SELECT n.id, n.lead_id, 'reminder'::text AS source, n.commented_by AS created_by,
+            n.remark, n.reminder_date, n.reminder_time, n.dismissed AS done,
+            NULL::text AS completion_remark, n.created_at,
+            u.name AS created_by_name, u.name AS commented_by_name
+     FROM lead_notes n
+     LEFT JOIN users u ON u.id = n.commented_by
+     WHERE n.lead_id = $1 AND n.add_to_reminder = true AND n.reminder_date IS NOT NULL
+
+     ORDER BY reminder_date DESC, reminder_time DESC, created_at DESC`,
+    [leadId]
+  );
+  return result.rows;
+};
+
+const getLeadFollowupById = async (id) => {
+  await ensureLeadFollowupsTable();
+  const result = await pool.query('SELECT * FROM lead_followups WHERE id = $1', [id]);
+  return result.rows[0];
+};
+
+const supersedeOpenLeadFollowups = async (leadId, followupDate, followupTime, db = pool) => {
+  await ensureLeadFollowupsTable();
+  const result = await db.query(
+    `UPDATE lead_followups
+     SET done = true,
+         completion_remark = $2,
+         completed_at = NOW()
+     WHERE lead_id = $1 AND done = false`,
+    [leadId, `Superseded by follow-up scheduled for ${followupDate} ${followupTime}`]
+  );
+  await db.query(
+    `UPDATE lead_notes
+     SET dismissed = true
+     WHERE lead_id = $1 AND add_to_reminder = true AND dismissed = false`,
+    [leadId]
+  );
+  return result;
+};
+
+const addLeadFollowup = async (leadId, data, createdBy) => {
+  await ensureLeadFollowupsTable();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await supersedeOpenLeadFollowups(leadId, data.followup_date, data.followup_time, client);
+    const result = await client.query(
+      `INSERT INTO lead_followups (lead_id, created_by, remark, followup_date, followup_time)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING *`,
+      [leadId, createdBy, data.remarks.trim(), data.followup_date, data.followup_time]
+    );
+    await client.query('COMMIT');
+    return result.rows[0];
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+};
+
+const markLeadFollowupDone = async (id, completionRemark) => {
+  await ensureLeadFollowupsTable();
+  const result = await pool.query(
+    `UPDATE lead_followups
+     SET done = true, completion_remark = $2, completed_at = NOW()
+     WHERE id = $1
+     RETURNING *`,
+    [id, completionRemark]
+  );
+  return result.rows[0];
+};
+
+const getCalendarFollowups = async ({ role, userId, from, to }) => {
+  await ensureLeadFollowupsTable();
+  const scopeUserId = role === 'chairman' || role === 'mis-executive' ? null : String(userId);
+  const result = await pool.query(
+    `WITH calendar_events AS (
+       SELECT 'followup-' || f.id::text AS id, f.lead_id, l.lead_name,
+              to_char(f.followup_date, 'YYYY-MM-DD') AS date,
+              to_char(f.followup_time, 'HH24:MI') AS time,
+              f.remark, u.name AS agent_name, f.done, f.completion_remark,
+              l.created_by, l.assigned_to, 0 AS source_priority
+       FROM lead_followups f
+       JOIN leads l ON l.id = f.lead_id
+       LEFT JOIN users u ON u.id = f.created_by
+       WHERE f.followup_date BETWEEN $1::date AND $2::date
+         AND COALESCE(f.completion_remark, '') NOT LIKE 'Superseded by follow-up scheduled for %'
+
+       UNION ALL
+
+       SELECT 'reminder-' || n.id::text AS id, n.lead_id, l.lead_name,
+              to_char(n.reminder_date, 'YYYY-MM-DD') AS date,
+              to_char(n.reminder_time, 'HH24:MI') AS time,
+              n.remark, u.name AS agent_name, false AS done, NULL::text AS completion_remark,
+              l.created_by, l.assigned_to, 1 AS source_priority
+       FROM lead_notes n
+       JOIN leads l ON l.id = n.lead_id
+       LEFT JOIN users u ON u.id = n.commented_by
+       WHERE n.add_to_reminder = true AND n.dismissed = false
+         AND n.reminder_date BETWEEN $1::date AND $2::date
+     ), visible_events AS (
+       SELECT * FROM calendar_events
+       WHERE $3::text IS NULL
+          OR created_by::text = $3::text
+          OR assigned_to::text = $3::text
+     )
+     SELECT DISTINCT ON (lead_id)
+            id, lead_id, lead_name, date, time, remark, agent_name, done, completion_remark
+     FROM visible_events
+     ORDER BY lead_id, done ASC, date DESC, time DESC, source_priority, id`,
+    [from, to, scopeUserId]
+  );
+  return result.rows.sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));
 };
 
 // ── Assign a lead to a branch + staff member ────────────────────────────────
@@ -171,14 +443,27 @@ const getNotesByLeadId = async (leadId) => {
 
 const addNoteToLead = async (leadId, data, commentedBy) => {
   const { remark, add_to_reminder, reminder_date, reminder_time } = data;
-  const result = await pool.query(
-    `INSERT INTO lead_notes
-      (lead_id, remark, add_to_reminder, reminder_date, reminder_time, commented_by)
-     VALUES ($1,$2,$3,$4,$5,$6)
-     RETURNING *`,
-    [leadId, remark, !!add_to_reminder, reminder_date || null, reminder_time || null, commentedBy]
-  );
-  return result.rows[0];
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    if (add_to_reminder && reminder_date) {
+      await supersedeOpenLeadFollowups(leadId, reminder_date, reminder_time || '', client);
+    }
+    const result = await client.query(
+      `INSERT INTO lead_notes
+        (lead_id, remark, add_to_reminder, reminder_date, reminder_time, commented_by)
+       VALUES ($1,$2,$3,$4,$5,$6)
+       RETURNING *`,
+      [leadId, remark, !!add_to_reminder, reminder_date || null, reminder_time || null, commentedBy]
+    );
+    await client.query('COMMIT');
+    return result.rows[0];
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
 };
 
 // ── Full profile-history page (screenshot 4) ────────────────────────────────
@@ -509,6 +794,7 @@ const isStaffAvailable = async (staffId) => {
 // ▲▲▲ NEW block ends here ▲▲▲
 
 module.exports = {
+  ensureLeadFollowupsTable,
   createLead,
    findDuplicateLeads,
   findEnquiriesByNumber,
@@ -517,6 +803,12 @@ module.exports = {
   isStaffAvailable,
   getAllLeads,
   getLeadById,
+  getLeadFollowups,
+  getLeadFollowupById,
+  addLeadFollowup,
+  supersedeOpenLeadFollowups,
+  markLeadFollowupDone,
+  getCalendarFollowups,
   assignLead,
   assignLeadsBulk,
   updateLeadStatus,

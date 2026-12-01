@@ -44,7 +44,7 @@ const removeStaff = async (req, res) => {
 // POST /api/departments/staff/offline { email }
 const setOnlineStatus = (isOnline) => async (req, res) => {
   try {
-    const { email } = req.body;
+    const email = req.user?.email || req.body.email;
     if (!email) return res.status(400).json({ success: false, message: 'email is required' });
     const updated = await departmentModel.setStaffOnlineByEmail(email, isOnline);
 

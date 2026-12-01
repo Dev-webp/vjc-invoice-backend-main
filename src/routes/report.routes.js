@@ -1,6 +1,7 @@
 const express = require('express');
 const router  = express.Router();
 const ctrl    = require('../controllers/report.controller');
+const invoiceController = require('../controllers/invoice.controller');
 
 const { verifyToken } = require('../middlewares/auth.middleware');  // ← ADD
 
@@ -14,4 +15,5 @@ router.get('/customer-balance-summary', verifyToken, ctrl.customerBalanceSummary
 router.get('/sales-by-salesperson',     verifyToken, ctrl.salesBySalesPerson);
 router.get('/lead-source',              verifyToken, ctrl.leadSourceReport);        // NEW
 router.get('/agent-performance',        verifyToken, ctrl.agentPerformanceReport);  // NEW
+router.get('/export/csv',               verifyToken, invoiceController.exportCSV);  // CSV Export
 module.exports = router;

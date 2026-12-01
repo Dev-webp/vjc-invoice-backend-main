@@ -1,6 +1,92 @@
 const leadModel = require('../models/lead.model');
 const axios = require('axios');
 const { sendAssignmentWhatsapp } = require('../services/whatsapp.service'); // NEW
+const csvService = require('../services/csv.service');
+const pool = require('../config/db');
+
+const queryList = (value) => {
+  const values = Array.isArray(value) ? value : value == null ? [] : [value];
+  return values.flatMap((item) => String(item).split(','))
+    .map((item) => item.trim())
+    .filter(Boolean);
+};
+
+const LEAD_DEPARTMENTS = [
+  'Study Visas',
+  'Immigration / PR',
+  'Visitor Visas / Tourism Packages',
+  'Air Tickets Enquiries',
+  'Forex Enquiries',
+];
+
+const isValidISODate = (value) =>
+  typeof value === 'string' &&
+  /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+  !Number.isNaN(Date.parse(`${value}T00:00:00Z`)) &&
+  new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
+
+const getLeadFilters = (query) => {
+  const statuses = queryList(query.statuses ?? query.status);
+  const employeeValues = queryList(query.employees ?? query.employeeIds ?? query.employee);
+  const employeeIds = employeeValues.map(Number);
+  if (employeeIds.some((id) => !Number.isSafeInteger(id) || id <= 0)) {
+    return { error: 'Employee IDs must be positive integers' };
+  }
+
+  let dateFrom = query.dateFrom || query.startDate;
+  let dateTo = query.dateTo || query.endDate;
+  if (query.month) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(query.month)) {
+      return { error: 'Month must be in YYYY-MM format' };
+    }
+    const [year, month] = query.month.split('-').map(Number);
+    dateFrom = `${query.month}-01`;
+    dateTo = `${query.month}-${String(new Date(Date.UTC(year, month, 0)).getUTCDate()).padStart(2, '0')}`;
+  }
+  if ((dateFrom && !dateTo) || (!dateFrom && dateTo)) {
+    return { error: 'Both dateFrom and dateTo are required' };
+  }
+  if (dateFrom && (!isValidISODate(dateFrom) || !isValidISODate(dateTo) || dateFrom > dateTo)) {
+    return { error: 'A valid date range is required' };
+  }
+
+  const serviceCategory = query.serviceCategory || query.serviceType;
+  if (serviceCategory && !['study', 'immigration'].includes(serviceCategory)) {
+    return { error: 'Service category must be study or immigration' };
+  }
+  const department = query.department;
+  if (department && !LEAD_DEPARTMENTS.includes(department)) {
+    return { error: 'Invalid department' };
+  }
+  const followup = query.followup;
+  if (followup && !['with', 'without', 'date'].includes(followup)) {
+    return { error: 'Follow-up filter must be with, without, or date' };
+  }
+  const followupDate = query.followupDate;
+  if (followupDate && !isValidISODate(followupDate)) {
+    return { error: 'Follow-up date must be a valid YYYY-MM-DD date' };
+  }
+  if (followup === 'date' && !followupDate) {
+    return { error: 'A follow-up date is required' };
+  }
+
+  return {
+    filters: {
+      status: statuses.length === 1 ? statuses[0] : undefined,
+      statuses: statuses.length ? statuses : undefined,
+      employeeIds: employeeIds.length ? employeeIds : undefined,
+      serviceCategory,
+      department,
+      followup,
+      followupDate,
+      dateFrom,
+      dateTo,
+      source: query.source,
+      branch: query.branch,
+      keyword: query.keyword,
+    },
+  };
+};
 
 // POST /api/leads  — Add Enquiry
 // AFTER
@@ -69,7 +155,7 @@ const create = async (req, res) => {
         const departmentId = await departmentModel.getDepartmentIdByServiceType(lead.service_type);
         if (departmentId) {
           const staffId = await departmentModel.pickNextStaffForDepartment(departmentId);
-         if (staffId) {
+          if (staffId) {
             finalLead = await leadModel.autoAssignLead(lead.id, staffId, departmentId);
             await leadModel.logAssignmentHistory(lead.id, staffId, 'auto_round_robin');
 await sendAssignmentWhatsapp(lead.id, staffId, 'auto_round_robin'); // NEW
@@ -94,18 +180,144 @@ const getAll = async (req, res) => {
   try {
     const { role } = req.user;
     const userId = req.user.id || req.user.userId || req.user._id;
-    const { status, source, branch, keyword, dateFrom, dateTo } = req.query;
+    const { filters, error } = getLeadFilters(req.query);
+    if (error) return res.status(400).json({ success: false, message: error });
+    const { export: exportCsv } = req.query;
+    const includeHistory = exportCsv === 'true' || req.query.includeHistory === 'true';
+    filters.excludeDead = req.query.excludeDead === 'true';
+    const page = Number(req.query.page);
+    const limit = Number(req.query.limit);
+    let pagination;
+    if (!includeHistory && (req.query.page !== undefined || req.query.limit !== undefined)) {
+      if (!Number.isSafeInteger(page) || page < 0 ||
+          !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+        return res.status(400).json({ success: false, message: 'Invalid pagination parameters' });
+      }
+      pagination = { limit, offset: page * limit };
+    }
 
-    const leads = await leadModel.getAllLeads({
+    const result = await leadModel.getAllLeads({
       role,
       userId,
-      filters: { status, source, branch, keyword, dateFrom, dateTo },
+      filters,
+      includeHistory,
+      pagination,
     });
 
-    res.json({ success: true, total: leads.length, leads });
+    // CSV Export
+    if (exportCsv === 'true') {
+      const csv = csvService.leadsToCSV(result);
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="leads.csv"');
+      return res.send(csv);
+    }
+
+    const leads = pagination ? result.leads : result;
+    res.json({
+      success: true,
+      total: pagination ? result.total : leads.length,
+      leads,
+      ...(pagination ? { page, limit } : {}),
+    });
   } catch (err) {
     console.error('Get leads error:', err);
     res.status(500).json({ success: false, message: 'Failed to fetch leads' });
+  }
+};
+
+const canAccessLead = (lead, user) =>
+  user.role === 'chairman' ||
+  user.role === 'mis-executive' ||
+  String(lead.created_by) === String(user.id || user.userId || user._id) ||
+  String(lead.assigned_to) === String(user.id || user.userId || user._id);
+
+const getFollowups = async (req, res) => {
+  try {
+    const leadId = Number(req.params.id);
+    if (!/^\d+$/.test(req.params.id) || !Number.isSafeInteger(leadId) || leadId <= 0) {
+      return res.status(400).json({ success: false, message: 'Invalid lead ID' });
+    }
+    const lead = await leadModel.getLeadById(leadId);
+    if (!lead) return res.status(404).json({ success: false, message: 'Lead not found' });
+    if (!canAccessLead(lead, req.user)) {
+      return res.status(403).json({ success: false, message: 'Not authorized to view this lead' });
+    }
+    const followups = await leadModel.getLeadFollowups(leadId);
+    res.json({ success: true, lead, followups });
+  } catch (err) {
+    console.error('Get lead followups error:', err);
+    res.status(500).json({ success: false, message: 'Failed to fetch follow-ups' });
+  }
+};
+
+const createFollowup = async (req, res) => {
+  try {
+    const leadId = Number(req.params.id);
+    if (!/^\d+$/.test(req.params.id) || !Number.isSafeInteger(leadId) || leadId <= 0) {
+      return res.status(400).json({ success: false, message: 'Invalid lead ID' });
+    }
+    const lead = await leadModel.getLeadById(leadId);
+    if (!lead) return res.status(404).json({ success: false, message: 'Lead not found' });
+    if (!canAccessLead(lead, req.user)) {
+      return res.status(403).json({ success: false, message: 'Not authorized to update this lead' });
+    }
+    const { followup_date: followupDate, followup_time: followupTime, remarks } = req.body;
+    if (!isValidISODate(followupDate) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(followupTime || '') ||
+        typeof remarks !== 'string' || !remarks.trim()) {
+      return res.status(400).json({
+        success: false,
+        message: 'A valid follow-up date, time, and remark are required',
+      });
+    }
+    const createdBy = req.user.id || req.user.userId || req.user._id;
+    const followup = await leadModel.addLeadFollowup(
+      leadId,
+      { followup_date: followupDate, followup_time: followupTime, remarks },
+      createdBy
+    );
+    res.json({ success: true, followup });
+  } catch (err) {
+    console.error('Create lead followup error:', err);
+    res.status(500).json({ success: false, message: 'Failed to save follow-up' });
+  }
+};
+
+const completeFollowup = async (req, res) => {
+  try {
+    const followupId = Number(req.params.id);
+    if (!/^\d+$/.test(req.params.id) || !Number.isSafeInteger(followupId) || followupId <= 0) {
+      return res.status(400).json({ success: false, message: 'Invalid follow-up ID' });
+    }
+    const followup = await leadModel.getLeadFollowupById(followupId);
+    if (!followup) return res.status(404).json({ success: false, message: 'Follow-up not found' });
+    const lead = await leadModel.getLeadById(followup.lead_id);
+    if (!lead || !canAccessLead(lead, req.user)) {
+      return res.status(403).json({ success: false, message: 'Not authorized to complete this follow-up' });
+    }
+    const { remark } = req.body;
+    if (typeof remark !== 'string' || !remark.trim()) {
+      return res.status(400).json({ success: false, message: 'Completion remark is required' });
+    }
+    const updated = await leadModel.markLeadFollowupDone(followupId, remark.trim());
+    res.json({ success: true, followup: updated });
+  } catch (err) {
+    console.error('Complete lead followup error:', err);
+    res.status(500).json({ success: false, message: 'Failed to complete follow-up' });
+  }
+};
+
+const getFollowupCalendar = async (req, res) => {
+  try {
+    const { from, to } = req.query;
+    if (!isValidISODate(from) || !isValidISODate(to) || from > to) {
+      return res.status(400).json({ success: false, message: 'A valid follow-up date range is required' });
+    }
+    const userId = req.user.id || req.user.userId || req.user._id;
+    const events = await leadModel.getCalendarFollowups({ role: req.user.role, userId, from, to });
+    res.json({ success: true, events });
+  } catch (err) {
+    console.error('Get follow-up calendar error:', err);
+    res.status(500).json({ success: false, message: 'Failed to fetch follow-up calendar' });
   }
 };
 
@@ -537,8 +749,35 @@ console.log(JSON.stringify(err.response?.data || err, null, 2));
   }
 };
 
+// CSV Export
+const exportCSV = async (req, res) => {
+  try {
+    const { filterType } = req.query;
+    const { role } = req.user;
+    const userId = req.user.id || req.user.userId || req.user._id;
+    const { filters, error } = getLeadFilters(req.query);
+    if (error) return res.status(400).json({ success: false, message: error });
+    const data = await leadModel.getAllLeads({ role, userId, filters, includeHistory: true });
+    const csv = csvService.leadsToCSV(data);
+    const filename = filters.dateFrom && filters.dateTo
+      ? `leads_${filters.dateFrom}_to_${filters.dateTo}.csv`
+      : filterType === 'employee' && req.query.employee
+        ? `leads_employee_${req.query.employee}.csv`
+        : 'leads.csv';
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    return res.send(csv);
+
+  } catch (err) {
+    console.error('CSV Export Error:', err);
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
 module.exports = {
   create, getAll, getById, assign, updateStatus, getNotes, addNote, getProfileHistory,
+  getFollowups, createFollowup, completeFollowup, getFollowupCalendar,
   verifyWebhook,
   receiveWebhookLead,
   getDueReminders,
@@ -550,4 +789,5 @@ module.exports = {
   classifyPendingLead,
   checkDuplicate,
   reopenLead,
+  exportCSV,
 };

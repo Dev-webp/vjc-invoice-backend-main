@@ -114,7 +114,8 @@ const getTeamMonitor = async (req, res) => {
       console.error('Overall totals error:', e.message);
     }
 
-    res.json({ success: true, ...data, meetings, overall });  } catch (err) {
+    res.json({ success: true, ...data, meetings, overall });
+  } catch (err) {
     console.error('Team monitor error:', err);
     res.status(500).json({ success: false, message: 'Failed to load team monitor' });
   }

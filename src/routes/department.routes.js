@@ -16,8 +16,8 @@ router.post('/:id/staff', verifyToken, departmentController.addStaff);
 router.delete('/:id/staff/:staffId', verifyToken, departmentController.removeStaff);
 
 // Staff Online / Offline
-router.post('/staff/online', departmentController.setOnline);
-router.post('/staff/offline', departmentController.setOffline);
+router.post('/staff/online', verifyToken, departmentController.setOnline);
+router.post('/staff/offline', verifyToken, departmentController.setOffline);
 
 // External Cron
 router.get('/daily-reset', departmentController.dailyReset);

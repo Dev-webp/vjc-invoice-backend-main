@@ -6,8 +6,19 @@ let followupController = null; // NEW
 try { followupController = require('../controllers/followup.controller'); } catch (e) { console.error('Followups disabled:', e.message); } // NEW
 let teamMonitorController = null; // NEW
 try { teamMonitorController = require('../controllers/teamMonitor.controller'); } catch (e) { console.error('Team monitor disabled:', e.message); } // NEW
+
+// CSV Export - must be before /:id routes
+router.get('/export/csv', verifyToken, leadController.exportCSV);
+
+// Test routes - no auth
+router.get('/no-auth-test', (req, res) => res.json({ success: true, message: 'No auth test works' }));
+
 router.get('/facebook/webhook',  leadController.verifyWebhook);
 router.post('/facebook/webhook', leadController.receiveWebhookLead);
+router.get('/calendar', verifyToken, leadController.getFollowupCalendar);
+router.put('/followups/:id/done', verifyToken, leadController.completeFollowup);
+router.get('/:id/followups', verifyToken, leadController.getFollowups);
+router.post('/:id/followups', verifyToken, leadController.createFollowup);
 
 router.get('/',              verifyToken, leadController.getAll);
 if (teamMonitorController) {
@@ -28,6 +39,7 @@ router.get('/assignments/new',          verifyToken, leadController.getNewAssign
 router.get('/reminders/due',            verifyToken, leadController.getDueReminders);
 router.post('/',             verifyToken, leadController.create);
 router.post('/assign',       verifyToken, leadController.assign);
+
 router.get('/:id', verifyToken, leadController.getById);
 router.put('/:id/status',    verifyToken, leadController.updateStatus);
 router.put('/:id/classify',             verifyToken, leadController.classifyPendingLead);

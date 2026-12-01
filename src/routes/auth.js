@@ -142,6 +142,14 @@ if (!user.plain_password) {
         { expiresIn: "8h" }
       );
 
+      // Keep the CRM team-presence flag in sync with a successful portal login.
+      // Walk-In eligibility still also checks live HRMS attendance, break, and meeting state.
+      await db.query(
+        `UPDATE department_staff ds SET is_online = true
+         FROM users u WHERE ds.staff_id = u.id AND u.id = $1`,
+        [user.id]
+      ).catch((presenceError) => console.warn("Could not update CRM online status:", presenceError.message));
+
       res.json({
         success: true,
         token,

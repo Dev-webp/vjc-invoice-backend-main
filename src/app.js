@@ -6,6 +6,8 @@ require('dotenv').config();
 const routes = require('./routes/index');
 const authRoutes = require('./routes/auth');
 const pool = require('./config/db');
+const leadController = require('./controllers/lead.controller');
+const { verifyToken } = require('./middlewares/auth.middleware');
 
 const { createPaymentTable } = require('./models/payment.model');
 const { createRecurringInvoiceTable } = require('./models/recurringInvoice.model');
@@ -15,6 +17,8 @@ const app = express();
 
 app.use(cors());
 app.use(express.json({ limit: '4mb' }));
+
+app.get('/api/csv/leads', verifyToken, leadController.exportCSV);
 
 // Serve static files
 app.use('/public', express.static(path.join(__dirname, '..', 'public')));

@@ -73,9 +73,9 @@ const getConsultants = async (req, res) => {
           attendance_status: 'Checked in', is_on_break: onBreak, active_break_type: person.active_break_type || null,
           is_available: false, availability_reason: onBreak ? `On break${person.active_break_type ? ` (${person.active_break_type})` : ''}` : 'No active CRM account' }];
       }
-      const unavailable = person.is_on_break || !crmPerson.service_staff_id || !crmPerson.is_online || crmPerson.in_meeting || crmPerson.has_active_walkin;
+      const unavailable = person.is_on_break || !crmPerson.service_staff_id || crmPerson.in_meeting || crmPerson.has_active_walkin;
       const availability_reason = person.is_on_break ? `On break${person.active_break_type ? ` (${person.active_break_type})` : ''}`
-        : !crmPerson.service_staff_id ? 'Not assigned to this service team' : !crmPerson.is_online ? 'CRM offline' : crmPerson.in_meeting ? 'In meeting'
+        : !crmPerson.service_staff_id ? 'Not assigned to this service team' : crmPerson.in_meeting ? 'In meeting'
           : crmPerson.has_active_walkin ? 'Busy with a walk-in' : 'Available';
       return [{ ...crmPerson, hrms_id: person.id, attendance_status: 'Checked in', is_on_break: Boolean(person.is_on_break), active_break_type: person.active_break_type || null, is_available: !unavailable, availability_reason }];
     });

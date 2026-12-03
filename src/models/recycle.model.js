@@ -1423,6 +1423,7 @@ const myLeads = async (userId) => {
             EXTRACT(EPOCH FROM (NOW() - l.created_at)) / 86400 AS lead_age_days,
             (SELECT COUNT(*) FROM recycle_attempts a WHERE a.lead_id = l.id)::int AS attempts,
             (SELECT MAX(a.attempt_time) FROM recycle_attempts a WHERE a.lead_id = l.id) AS last_attempt_at,
+            p            (l.migration_state = 'activated' AND l.legacy_batch_id IS NOT NULL) AS legacy,
             pf.next_followup_date, pf.customer_confirmed,
             COALESCE(pf.next_followup_date,
               CASE WHEN $2::boolean THEN (SELECT MIN(n.reminder_date)::text FROM lead_notes n

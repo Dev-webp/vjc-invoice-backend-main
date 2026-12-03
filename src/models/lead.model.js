@@ -86,11 +86,10 @@ const getAllLeads = async ({ role, userId, filters = {}, includeHistory = false,
     await ensureLeadFollowupsTable();
   }
 
+  await ensureLeadFollowupsTable(); // the next follow-up column below needs this table
   const values = [];
   const conditions = [];
 
-  // NEW — unassigned leads belong in "Pending Assignment" only, never here
-  conditions.push(`l.assigned_to IS NOT NULL`);
   if (filters.excludeDead) conditions.push(`l.status <> 'Dead'`);
 
 if (role !== 'chairman' && role !== 'mis-executive') {
@@ -214,7 +213,12 @@ if (role !== 'chairman' && role !== 'mis-executive') {
     const pageValues = [...values, pagination.limit, pagination.offset];
     const result = await pool.query(
       `SELECT l.*,
-            (SELECT COUNT(*) FROM lead_notes n WHERE n.lead_id = l.id) AS notes_count
+            (SELECT COUNT(*) FROM lead_notes n WHERE n.lead_id = l.id) AS notes_count,
+            (SELECT to_char(f.followup_date, 'YYYY-MM-DD') FROM lead_followups f
+             WHERE f.lead_id = l.id AND COALESCE(f.done, false) = false
+             ORDER BY f.followup_date, f.followup_time LIMIT 1) AS next_followup_date,
+            (SELECT n.remark FROM lead_notes n WHERE n.lead_id = l.id
+             ORDER BY n.created_at DESC, n.id DESC LIMIT 1) AS latest_feedback
             ${historyColumns},
             cb.name AS created_by_name,
             ab.name AS assigned_by_name,
@@ -230,7 +234,12 @@ if (role !== 'chairman' && role !== 'mis-executive') {
 
   const result = await pool.query(
     `SELECT l.*,
-            (SELECT COUNT(*) FROM lead_notes n WHERE n.lead_id = l.id) AS notes_count
+            (SELECT COUNT(*) FROM lead_notes n WHERE n.lead_id = l.id) AS notes_count,
+            (SELECT to_char(f.followup_date, 'YYYY-MM-DD') FROM lead_followups f
+             WHERE f.lead_id = l.id AND COALESCE(f.done, false) = false
+             ORDER BY f.followup_date, f.followup_time LIMIT 1) AS next_followup_date,
+            (SELECT n.remark FROM lead_notes n WHERE n.lead_id = l.id
+             ORDER BY n.created_at DESC, n.id DESC LIMIT 1) AS latest_feedback
             ${historyColumns},
             cb.name AS created_by_name,
             ab.name AS assigned_by_name,

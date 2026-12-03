@@ -16,12 +16,17 @@ const ensureTables = async () => {
       department_id INTEGER REFERENCES departments(id) ON DELETE CASCADE,
       staff_id INTEGER NOT NULL,
       last_assigned_at TIMESTAMP DEFAULT NULL,
+      is_online BOOLEAN DEFAULT true,
       UNIQUE(department_id, staff_id)
     )
   `);
 
   await pool.query(`
     ALTER TABLE leads ADD COLUMN IF NOT EXISTS department_id INTEGER REFERENCES departments(id)
+  `);
+
+  await pool.query(`
+    ALTER TABLE department_staff ADD COLUMN IF NOT EXISTS is_online BOOLEAN DEFAULT true
   `);
 
   // ▼▼▼ NEW — paste this block right here ▼▼▼

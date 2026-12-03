@@ -41,19 +41,24 @@ const getConsultants = async (req, res) => {
   try {
     await walkinModel.ensureTables();
     const serviceType = String(req.query.service || '').trim();
+    const branch = String(req.query.branch || '').trim();
     const departmentId = serviceType && !isUnverifiedService(serviceType)
       ? await departmentModel.getDepartmentIdByServiceType(toRoutingService(serviceType)) : null;
     if (serviceType && !isUnverifiedService(serviceType) && !departmentId) {
       return res.status(400).json({ success: false, message: 'No CRM department is configured for this service' });
     }
     const checkedIn = await checkedInHrmsEmployees();
-    const emails = checkedIn.map((employee) => String(employee.email || '').toLowerCase()).filter(Boolean);
+    // Filter by branch if specified
+    const filteredCheckedIn = branch 
+      ? checkedIn.filter(emp => emp.branch === branch)
+      : checkedIn;
+    const emails = filteredCheckedIn.map((employee) => String(employee.email || '').toLowerCase()).filter(Boolean);
     if (!emails.length) return res.json({ success: true, consultants: [] });
     const values = [emails];
     const departmentClause = departmentId ? 'AND ds.department_id = $2' : '';
     if (departmentId) values.push(departmentId);
     const available = await pool.query(`
-      SELECT u.id, u.name, u.email, u.employee_id, u.department,
+      SELECT u.id, u.name, u.email, u.employee_id, u.department, u.branch,
              ds.staff_id AS service_staff_id, ds.is_online,
              (mm.staff_id IS NOT NULL AND mm.in_meeting = true AND mm.updated_at >= CURRENT_DATE) AS in_meeting,
              EXISTS (SELECT 1 FROM walk_in_visits w WHERE w.assigned_to=u.id AND w.status=ANY(ARRAY['Accepted','In Consultation'])) AS has_active_walkin

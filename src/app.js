@@ -13,6 +13,7 @@ const { createPaymentTable } = require('./models/payment.model');
 const { createRecurringInvoiceTable } = require('./models/recurringInvoice.model');
 const { createExpenseTable } = require('./models/expense.model');
 const { ensureAgreementSignColumns } = require('./models/agreementSign.model');
+const { ensureTables } = require('./models/department.model');
 const app = express();
 
 app.use(cors());
@@ -36,6 +37,7 @@ Promise.all([
   createRecurringInvoiceTable(),
   createExpenseTable(),
   ensureAgreementSignColumns(), // NEW
+  ensureTables(), // NEW - ensures department tables and is_online column
 ])
   .then(() => console.log('✅ All tables ready'))
   .catch((err) => console.error('❌ Table error:', err));

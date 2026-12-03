@@ -11,6 +11,7 @@ const storage = multer.diskStorage({
     cb(null, unique + path.extname(file.originalname));
   },
 });
+
 const upload = multer({ storage });
 router.get("/notifications/due",     ctrl.getDueNotifications);
 router.post("/upload-receipt",       upload.single("receipt"), ctrl.uploadReceipt);

@@ -344,6 +344,50 @@ const markLeadFollowupDone = async (id, completionRemark) => {
   return result.rows[0];
 };
 
+// Follow-up activity: entries RECORDED within a date range (not entries scheduled for that day)
+const getFollowupActivity = async ({ role, userId, from, to, employeeIds = [] }) => {
+  await ensureLeadFollowupsTable();
+  const scopeUserId = role === 'chairman' || role === 'mis-executive' ? null : String(userId);
+  const result = await pool.query(
+    `WITH activity AS (
+       SELECT (f.created_at AT TIME ZONE 'Asia/Kolkata') AS recorded_at,
+              f.created_by::text AS author_id, u.name AS recorded_by,
+              f.lead_id, l.lead_name, l.contact_number, l.service_type,
+              'Follow-up'::text AS entry_type, f.remark,
+              to_char(f.followup_date, 'YYYY-MM-DD') AS scheduled_date,
+              to_char(f.followup_time, 'HH24:MI') AS scheduled_time,
+              CASE WHEN f.done THEN 'Done' ELSE 'Open' END AS status,
+              f.completion_remark
+       FROM lead_followups f
+       JOIN leads l ON l.id = f.lead_id
+       LEFT JOIN users u ON u.id = f.created_by
+       WHERE (f.created_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN $1::date AND $2::date
+
+       UNION ALL
+
+       SELECT (n.created_at AT TIME ZONE 'Asia/Kolkata') AS recorded_at,
+              n.commented_by::text AS author_id, u.name AS recorded_by,
+              n.lead_id, l.lead_name, l.contact_number, l.service_type,
+              'Reminder note'::text AS entry_type, n.remark,
+              to_char(n.reminder_date, 'YYYY-MM-DD') AS scheduled_date,
+              to_char(n.reminder_time, 'HH24:MI') AS scheduled_time,
+              CASE WHEN n.dismissed THEN 'Dismissed' ELSE 'Open' END AS status,
+              NULL::text AS completion_remark
+       FROM lead_notes n
+       JOIN leads l ON l.id = n.lead_id
+       LEFT JOIN users u ON u.id = n.commented_by
+       WHERE n.add_to_reminder = true
+         AND (n.created_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN $1::date AND $2::date
+     )
+     SELECT * FROM activity
+     WHERE ($3::text IS NULL OR author_id = $3::text)
+       AND (cardinality($4::text[]) = 0 OR author_id = ANY($4::text[]))
+     ORDER BY recorded_at DESC`,
+    [from, to, scopeUserId, employeeIds]
+  );
+  return result.rows;
+};
+
 const getCalendarFollowups = async ({ role, userId, from, to }) => {
   await ensureLeadFollowupsTable();
   const scopeUserId = role === 'chairman' || role === 'mis-executive' ? null : String(userId);
@@ -828,6 +872,7 @@ module.exports = {
   supersedeOpenLeadFollowups,
   markLeadFollowupDone,
   getCalendarFollowups,
+  getFollowupActivity,
   assignLead,
   assignLeadsBulk,
   updateLeadStatus,

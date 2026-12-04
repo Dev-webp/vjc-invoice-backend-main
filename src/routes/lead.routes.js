@@ -32,6 +32,7 @@ if (followupController) { // NEW (must stay above '/:id')
   router.post('/:id/followups', verifyToken, followupController.addFollowup);
   router.put('/followups/:noteId/done', verifyToken, followupController.markDone);
 }
+router.get('/followup-activity',        verifyToken, leadController.getFollowupActivity);
 router.get('/pending-assignment',       verifyToken, leadController.getPendingAssignments);
 router.get('/check-duplicate',          verifyToken, leadController.checkDuplicate);
 router.get('/assignments/today',        verifyToken, leadController.getAllAssignmentsToday);

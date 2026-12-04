@@ -321,6 +321,24 @@ const getFollowupCalendar = async (req, res) => {
   }
 };
 
+// GET /api/leads/followup-activity?dateFrom=&dateTo=&employees=
+const getFollowupActivity = async (req, res) => {
+  try {
+    const from = req.query.dateFrom;
+    const to = req.query.dateTo || from;
+    if (!isValidISODate(from) || !isValidISODate(to) || from > to) {
+      return res.status(400).json({ success: false, message: 'A valid dateFrom (and optional dateTo) is required' });
+    }
+    const employeeIds = [].concat(req.query.employees || []).map(String).filter(Boolean);
+    const userId = req.user.id || req.user.userId || req.user._id;
+    const rows = await leadModel.getFollowupActivity({ role: req.user.role, userId, from, to, employeeIds });
+    res.json({ success: true, rows });
+  } catch (err) {
+    console.error('Get follow-up activity error:', err);
+    res.status(500).json({ success: false, message: 'Failed to fetch follow-up activity' });
+  }
+};
+
 // GET /api/leads/:id
 const getById = async (req, res) => {
   try {
@@ -778,7 +796,7 @@ const exportCSV = async (req, res) => {
 
 module.exports = {
   create, getAll, getById, assign, updateStatus, getNotes, addNote, getProfileHistory,
-  getFollowups, createFollowup, completeFollowup, getFollowupCalendar,
+  getFollowups, createFollowup, completeFollowup, getFollowupCalendar, getFollowupActivity,
   verifyWebhook,
   receiveWebhookLead,
   getDueReminders,

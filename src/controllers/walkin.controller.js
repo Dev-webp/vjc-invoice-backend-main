@@ -1,8 +1,8 @@
-const axios = require('axios');
 const pool = require('../config/db');
 const walkinModel = require('../models/walkin.model');
 const leadModel = require('../models/lead.model');
 const departmentModel = require('../models/department.model');
+const { checkedInHrmsEmployees } = require('../utils/hrmsAttendance');
 
 const normalizePhone = (value) => {
   const digits = String(value || '').replace(/\D/g, '');
@@ -23,20 +23,6 @@ const serviceDepartments = {
 const toRoutingService = (service) => serviceDepartments[service] || service;
 const isUnverifiedService = (service) => ['To Verify', 'To Be Verified'].includes(service);
 
-async function checkedInHrmsEmployees() {
-  const baseUrl = process.env.HRMS_API_URL;
-  const secret = process.env.UNIFIED_INTEGRATION_SECRET;
-  if (!baseUrl || !secret) {
-    const error = new Error('HRMS_API_URL and UNIFIED_INTEGRATION_SECRET must be configured in the CRM backend');
-    error.status = 503;
-    throw error;
-  }
-  const response = await axios.get(`${baseUrl.replace(/\/$/, '')}/api/integration/walk-in/checked-in`, {
-    headers: { 'x-unified-integration-key': secret }, timeout: 10000,
-  });
-  return response.data?.employees || [];
-}
-
 const getConsultants = async (req, res) => {
   try {
     await walkinModel.ensureTables();
@@ -48,6 +34,7 @@ const getConsultants = async (req, res) => {
       return res.status(400).json({ success: false, message: 'No CRM department is configured for this service' });
     }
     const checkedIn = await checkedInHrmsEmployees();
+    if (!checkedIn) return res.status(503).json({ success: false, message: 'HRMS attendance service unavailable' });
     // Filter by branch if specified
     const filteredCheckedIn = branch 
       ? checkedIn.filter(emp => emp.branch === branch)
@@ -159,7 +146,7 @@ const assignVisit = async (req, res) => {
     const visit = visitResult.rows[0];
     if (!visit) return res.status(404).json({ success: false, message: 'Walk-in visit not found' });
     if (!['Waiting', 'Assigned'].includes(visit.status)) return res.status(409).json({ success: false, message: 'This visit can no longer be reassigned' });
-    const hrmsPeople = (await checkedInHrmsEmployees()).filter((person) => !person.is_on_break);
+    const hrmsPeople = ((await checkedInHrmsEmployees()) || []).filter((person) => !person.is_on_break);
     const emails = hrmsPeople.map((person) => String(person.email || '').toLowerCase()).filter(Boolean);
     const departmentId = await departmentModel.getDepartmentIdByServiceType(toRoutingService(visit.service_type));
     if (!consultantId || !departmentId || !emails.length) return res.status(409).json({ success: false, message: 'No checked-in consultant is available for this service' });
@@ -244,7 +231,7 @@ const registerVisit = async (req, res) => {
     let assignedId = Number(consultantId) || null;
     let departmentId = null;
     if (!isUnverifiedService(service)) {
-      const employees = (await checkedInHrmsEmployees()).filter((employee) => !employee.is_on_break);
+      const employees = ((await checkedInHrmsEmployees()) || []).filter((employee) => !employee.is_on_break);
       departmentId = await departmentModel.getDepartmentIdByServiceType(toRoutingService(service));
       if (!departmentId) return res.status(400).json({ success: false, message: 'No CRM routing department is configured for this service' });
       const validEmails = employees.map((employee) => String(employee.email || '').toLowerCase()).filter(Boolean);

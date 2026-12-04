@@ -1,4 +1,5 @@
 const pool = require('../config/db');
+const { getCheckedInHrmsEmails } = require('../utils/hrmsAttendance');
 
 let leadFollowupsTableReady;
 const ensureLeadFollowupsTable = () => {
@@ -781,10 +782,19 @@ const getRelatedEnquiries = async (leadId) => {
 
 // Is this consultant online, not in a client meeting and not marked Absent today?
 const isStaffAvailable = async (staffId) => {
+  const checkedInEmails = await getCheckedInHrmsEmails();
+  const params = [staffId];
+  let attendanceClause = '';
+  if (checkedInEmails) {
+    params.push([...checkedInEmails]);
+    attendanceClause = `AND LOWER(u.email) = ANY($${params.length}::text[])`;
+  }
   const result = await pool.query(
     `SELECT 1 FROM department_staff ds
+     JOIN users u ON u.id = ds.staff_id
      WHERE ds.staff_id = $1
        AND ds.is_online = true
+       ${attendanceClause}
        AND ds.staff_id NOT IN (
          SELECT staff_id FROM staff_meeting_mode
          WHERE in_meeting = true AND updated_at >= CURRENT_DATE
@@ -796,7 +806,7 @@ const isStaffAvailable = async (staffId) => {
          HAVING COUNT(*) >= 3
        )
      LIMIT 1`,
-    [staffId]
+    params
   );
   return result.rowCount > 0;
 };

@@ -1,4 +1,5 @@
 const pool = require('../config/db');
+const { getCheckedInHrmsEmails } = require('../utils/hrmsAttendance');
 
 // One-time setup: creates the 2 new tables + adds department_id to leads.
 // Safe to run multiple times — uses IF NOT EXISTS everywhere.
@@ -316,12 +317,25 @@ const pickNextStaffForDepartment = async (departmentId, excludeStaffId = null) =
        )`
     : '';
 
+  // Only staff currently checked in via HRMS attendance are eligible.
+  // When HRMS is unreachable the filter is skipped (old behaviour).
+  const checkedInEmails = await getCheckedInHrmsEmails();
+  let attendanceJoin = '';
+  let attendanceClause = '';
+  if (checkedInEmails) {
+    params.push([...checkedInEmails]);
+    attendanceJoin = 'JOIN users u ON u.id = ds.staff_id';
+    attendanceClause = `AND LOWER(u.email) = ANY($${params.length}::text[])`;
+  }
+
   const result = await pool.query(
     `SELECT ds.staff_id FROM department_staff ds
+     ${attendanceJoin}
      WHERE ds.department_id = $1
               AND ds.is_online = true
        ${excludeClause}
        ${meetingClause}
+       ${attendanceClause}
        AND ds.staff_id NOT IN (
          SELECT staff_id FROM agent_red_flags
          WHERE flag_date = CURRENT_DATE

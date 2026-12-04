@@ -58,7 +58,7 @@ const getConsultants = async (req, res) => {
     const departmentClause = departmentId ? 'AND ds.department_id = $2' : '';
     if (departmentId) values.push(departmentId);
     const available = await pool.query(`
-      SELECT u.id, u.name, u.email, u.employee_id, u.department, u.branch,
+      SELECT u.id, u.name, u.email, u.employee_id, u.department,
              ds.staff_id AS service_staff_id, ds.is_online,
              (mm.staff_id IS NOT NULL AND mm.in_meeting = true AND mm.updated_at >= CURRENT_DATE) AS in_meeting,
              EXISTS (SELECT 1 FROM walk_in_visits w WHERE w.assigned_to=u.id AND w.status=ANY(ARRAY['Accepted','In Consultation'])) AS has_active_walkin

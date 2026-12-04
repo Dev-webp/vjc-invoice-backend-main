@@ -232,9 +232,11 @@ const registerVisit = async (req, res) => {
       return res.status(403).json({ success: false, message: 'Only MIS executives or the Chairman can register walk-ins' });
     }
     await walkinModel.ensureTables();
-    const { name, mobile, purpose, service, gender: rawGender, lead_id: suppliedLeadId, previous_lead_id: previousLeadId, consultant_id: consultantId, create_new_service: createNewService } = req.body;
+    const { name, mobile, purpose, service, gender: rawGender, lead_id: suppliedLeadId, previous_lead_id: previousLeadId, consultant_id: consultantId, create_new_service: createNewService, destination_country: destinationCountry, interested_countries: interestedCountries } = req.body;
     const phone = normalizePhone(mobile);
     const gender = String(rawGender || '').trim() || null;
+    const destCountries = (Array.isArray(interestedCountries) ? interestedCountries : (destinationCountry ? [destinationCountry] : []))
+      .map((c) => String(c || '').trim()).filter(Boolean);
     if (!String(name || '').trim() || phone.length < 10 || !allowedPurposes.includes(purpose) || !String(service || '').trim()) {
       return res.status(400).json({ success: false, message: 'Name, valid mobile, purpose, and service are required' });
     }
@@ -269,6 +271,9 @@ const registerVisit = async (req, res) => {
       const linked = await client.query(`SELECT id FROM leads WHERE id = $1 AND RIGHT(regexp_replace(COALESCE(contact_number, ''), '\\D', '', 'g'), 10) = $2`, [leadId, phone]);
       if (!linked.rowCount) throw Object.assign(new Error('Selected CRM record does not match this mobile number'), { status: 400 });
       if (gender) await client.query('UPDATE leads SET gender=COALESCE(gender,$1) WHERE id=$2', [gender, leadId]);
+      if (destCountries.length) {
+        await client.query(`UPDATE leads SET interested_countries=$1::jsonb, updated_at=NOW() WHERE id=$2 AND (interested_countries IS NULL OR interested_countries IN ('[]'::jsonb,'null'::jsonb))`, [JSON.stringify(destCountries), leadId]);
+      }
     } else {
       const existing = await client.query(`SELECT id, service_type FROM leads WHERE RIGHT(regexp_replace(COALESCE(contact_number, ''), '\\D', '', 'g'), 10) = $1 ORDER BY created_at DESC`, [phone]);
       if (existing.rowCount) {
@@ -308,7 +313,7 @@ const registerVisit = async (req, res) => {
         previousLead?.alternate_contact_number || null, previousLead?.email || null,
         gender || previousLead?.gender || null, previousLead?.education_qualification || null,
         previousLead?.work_experience || null, previousLead?.work_description || null,
-        previousLead?.interested_countries || '[]', isUnverifiedService(service) ? null : toRoutingService(service),
+        previousLead?.interested_countries || (destCountries.length ? JSON.stringify(destCountries) : '[]'), isUnverifiedService(service) ? null : toRoutingService(service),
         req.user.location || null, req.user.id,
       ]);
       leadId = lead.rows[0].id;
@@ -326,10 +331,10 @@ const registerVisit = async (req, res) => {
       `, [leadId, assignedId, req.user.id]);
     }
     const inserted = await client.query(`
-      INSERT INTO walk_in_visits (lead_id, purpose, service_type, gender, status, assigned_to, assigned_at, created_by)
-      VALUES ($1,$2,$3,$4,$5,$6,CASE WHEN $6::int IS NULL THEN NULL ELSE NOW() END,$7)
+      INSERT INTO walk_in_visits (lead_id, purpose, service_type, gender, status, assigned_to, assigned_at, created_by, country)
+      VALUES ($1,$2,$3,$4,$5,$6,CASE WHEN $6::int IS NULL THEN NULL ELSE NOW() END,$7,$8)
       RETURNING id
-    `, [leadId, purpose, service, gender, assignedId ? 'Assigned' : 'Waiting', assignedId, req.user.id]);
+    `, [leadId, purpose, service, gender, assignedId ? 'Assigned' : 'Waiting', assignedId, req.user.id, destCountries[0] || null]);
     await client.query(`INSERT INTO walk_in_events (visit_id,event_type,actor_id,details) VALUES ($1,'checked_in',$2,'{}'::jsonb)`, [inserted.rows[0].id, req.user.id]);
     if (assignedId) await client.query(`INSERT INTO walk_in_events (visit_id,event_type,actor_id,details) VALUES ($1,'assigned',$2,$3::jsonb)`, [inserted.rows[0].id, req.user.id, JSON.stringify({ consultant_id: assignedId })]);
     if (assignedId && departmentId) await client.query('UPDATE department_staff SET last_assigned_at=NOW() WHERE department_id=$1 AND staff_id=$2', [departmentId, assignedId]);

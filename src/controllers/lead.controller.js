@@ -383,6 +383,15 @@ const assign = async (req, res) => {
       });
     }
 
+    // Only active staff can receive leads (inactive or removed users cannot)
+    const staffRow = await pool.query(`SELECT name, status FROM users WHERE id = $1`, [staff_id]);
+    if (!staffRow.rows[0]) {
+      return res.status(404).json({ success: false, message: 'Staff member not found' });
+    }
+    if (String(staffRow.rows[0].status || 'active').toLowerCase() !== 'active') {
+      return res.status(400).json({ success: false, message: `${staffRow.rows[0].name} is inactive and cannot receive leads` });
+    }
+
     // ── NEW: block manual assignment to an agent marked "Absent" today ──
     const departmentModel = require('../models/department.model');
     const redFlagCount = await departmentModel.getRedFlagCountToday(staff_id);

@@ -196,7 +196,8 @@ if (!user.plain_password) {
     try {
       const { rows } = await db.query(
 `SELECT id, name, email, role, employee_id, location, department,
-                salary, status, permissions, plain_password, created_at, office_number
+                salary, status, permissions, plain_password, created_at, office_number,
+                EXISTS (SELECT 1 FROM department_staff ds WHERE ds.staff_id = users.id AND ds.is_online = true) AS is_online
          FROM users
          WHERE role != 'chairman'
          ORDER BY created_at DESC`

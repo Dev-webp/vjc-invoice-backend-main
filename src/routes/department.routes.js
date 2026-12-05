@@ -15,9 +15,18 @@ router.put('/meeting-mode', verifyToken, departmentController.setMyMeetingMode);
 router.post('/:id/staff', verifyToken, departmentController.addStaff);
 router.delete('/:id/staff/:staffId', verifyToken, departmentController.removeStaff);
 
+// Allow either a logged-in user or the shared integration key (used by HRMS)
+const allowIntegrationOrLogin = (req, res, next) => {
+  const key = req.headers['x-unified-integration-key'];
+  if (process.env.UNIFIED_INTEGRATION_SECRET && key === process.env.UNIFIED_INTEGRATION_SECRET) {
+    return next();
+  }
+  return verifyToken(req, res, next);
+};
+
 // Staff Online / Offline
-router.post('/staff/online', verifyToken, departmentController.setOnline);
-router.post('/staff/offline', verifyToken, departmentController.setOffline);
+router.post('/staff/online', allowIntegrationOrLogin, departmentController.setOnline);
+router.post('/staff/offline', allowIntegrationOrLogin, departmentController.setOffline);
 
 // External Cron
 router.get('/daily-reset', departmentController.dailyReset);

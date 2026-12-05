@@ -419,6 +419,37 @@ const updateStatus = async (req, res) => {
   }
 };
 
+// PUT /api/leads/:id/details — edit basic lead fields
+const updateLeadDetails = async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ success: false, message: 'Invalid lead ID' });
+    }
+    const { lead_name, contact_number, alternate_contact_number, email, gender, source, interested_countries } = req.body || {};
+    if (!String(lead_name || '').trim()) {
+      return res.status(400).json({ success: false, message: 'Lead name is required' });
+    }
+    const countries = Array.isArray(interested_countries)
+      ? interested_countries.map((c) => String(c || '').trim()).filter(Boolean)
+      : (interested_countries ? [String(interested_countries).trim()].filter(Boolean) : []);
+    const lead = await leadModel.updateLeadDetails(id, {
+      lead_name: String(lead_name).trim(),
+      contact_number: String(contact_number || '').trim(),
+      alternate_contact_number: String(alternate_contact_number || '').trim(),
+      email: String(email || '').trim(),
+      gender: String(gender || '').trim(),
+      source: String(source || '').trim(),
+      interested_countries: countries,
+    });
+    if (!lead) return res.status(404).json({ success: false, message: 'Lead not found' });
+    res.json({ success: true, lead });
+  } catch (err) {
+    console.error('Update lead details error:', err);
+    res.status(500).json({ success: false, message: 'Failed to update lead' });
+  }
+};
+
 // GET /api/leads/:id/notes
 const getNotes = async (req, res) => {
   try {
@@ -795,7 +826,7 @@ const exportCSV = async (req, res) => {
 };
 
 module.exports = {
-  create, getAll, getById, assign, updateStatus, getNotes, addNote, getProfileHistory,
+  create, getAll, getById, assign, updateStatus, updateLeadDetails, getNotes, addNote, getProfileHistory,
   getFollowups, createFollowup, completeFollowup, getFollowupCalendar, getFollowupActivity,
   verifyWebhook,
   receiveWebhookLead,

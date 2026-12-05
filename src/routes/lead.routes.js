@@ -43,6 +43,7 @@ router.post('/assign',       verifyToken, leadController.assign);
 
 router.get('/:id', verifyToken, leadController.getById);
 router.put('/:id/status',    verifyToken, leadController.updateStatus);
+router.put('/:id/details',   verifyToken, leadController.updateLeadDetails);
 router.put('/:id/classify',             verifyToken, leadController.classifyPendingLead);
 router.get('/:id/notes',            verifyToken, leadController.getNotes);
 router.post('/:id/notes',           verifyToken, leadController.addNote);

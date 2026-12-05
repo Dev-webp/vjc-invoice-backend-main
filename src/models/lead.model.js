@@ -482,6 +482,34 @@ const updateLeadStatus = async (id, status) => {
   return result.rows[0];
 };
 
+// ── Edit basic lead details (name, contacts, email, gender, source, country) ──
+const updateLeadDetails = async (id, data) => {
+  const result = await pool.query(
+    `UPDATE leads SET
+       lead_name = $1,
+       contact_number = $2,
+       alternate_contact_number = $3,
+       email = $4,
+       gender = $5,
+       source = $6,
+       interested_countries = $7::jsonb,
+       updated_at = NOW()
+     WHERE id = $8
+     RETURNING *`,
+    [
+      data.lead_name,
+      data.contact_number,
+      data.alternate_contact_number || null,
+      data.email || null,
+      data.gender || null,
+      data.source || null,
+      JSON.stringify(data.interested_countries || []),
+      id,
+    ]
+  );
+  return result.rows[0];
+};
+
 // ── Notes (Add Notes dialog — screenshot 3) ─────────────────────────────────
 const getNotesByLeadId = async (leadId) => {
   const result = await pool.query(
@@ -876,6 +904,7 @@ module.exports = {
   assignLead,
   assignLeadsBulk,
   updateLeadStatus,
+  updateLeadDetails,
   getNotesByLeadId,
   addNoteToLead,
   getLeadProfileHistory,

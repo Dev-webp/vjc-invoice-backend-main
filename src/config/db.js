@@ -1,4 +1,8 @@
-const { Pool } = require("pg");
+const { Pool, types } = require("pg");
+
+// Return DATE columns as 'YYYY-MM-DD' strings instead of JS Date objects,
+// so dates don't shift a day when serialized to JSON.
+types.setTypeParser(1082, (v) => v);
 
 const isProduction = process.env.DATABASE_URL;
 

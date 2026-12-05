@@ -21,5 +21,6 @@ router.post('/staff/offline', verifyToken, departmentController.setOffline);
 
 // External Cron
 router.get('/daily-reset', departmentController.dailyReset);
+router.get('/hrms-sync', departmentController.syncOnlineFromHrms);
 
 module.exports = router;

@@ -1,3 +1,4 @@
+const { getCheckedInHrmsEmails } = require('../utils/hrmsAttendance');
 const departmentModel = require('../models/department.model');
 const leadModel = require('../models/lead.model');
 const { sendAssignmentWhatsapp } = require('../services/whatsapp.service'); // NEW
@@ -72,6 +73,39 @@ const setOnlineStatus = (isOnline) => async (req, res) => {
   }
 };
 
+// GET /api/departments/hrms-sync?secret=YOUR_SECRET   (run every 5 minutes)
+// Makes is_online follow the HRMS check-in list, so staff who check in on HRMS receive leads.
+const syncOnlineFromHrms = async (req, res) => {
+  if (process.env.CRON_SECRET && req.query.secret !== process.env.CRON_SECRET) {
+    return res.status(401).json({ success: false, message: 'Unauthorized' });
+  }
+  try {
+    const emails = await getCheckedInHrmsEmails();
+    if (!emails) {
+      // HRMS unreachable: leave statuses unchanged rather than marking everyone offline
+      return res.status(503).json({ success: false, message: 'HRMS check-in list unavailable; statuses unchanged' });
+    }
+    const { total, online, newlyOnline } = await departmentModel.setOnlineFromCheckedIn([...emails]);
+
+    // Same drain as login: give waiting leads to staff who just came online
+    for (const row of newlyOnline) {
+      if (!row.department_id) continue;
+      const pendingLeads = await leadModel.getPendingLeadsForDepartment(row.department_id);
+      for (const lead of pendingLeads) {
+        const staffId = await departmentModel.pickNextStaffForDepartment(row.department_id);
+        if (!staffId) break;
+        await leadModel.autoAssignLead(lead.id, staffId, row.department_id);
+        await leadModel.logAssignmentHistory(lead.id, staffId, 'auto_round_robin_on_hrms_checkin');
+        sendAssignmentWhatsapp(lead.id, staffId, 'auto_round_robin_on_hrms_checkin').catch(() => {});
+      }
+    }
+    res.json({ success: true, checkedIn: emails.size, rowsChecked: total, online, newlyOnline: newlyOnline.length });
+  } catch (err) {
+    console.error('HRMS online sync error:', err);
+    res.status(500).json({ success: false, message: 'HRMS online sync failed' });
+  }
+};
+
 // GET /api/departments/daily-reset?secret=YOUR_SECRET
 // Called once a day (e.g. 12:05 AM) by an external cron service (cron-job.org),
 // same pattern as /api/cron/sla-check. Resets everyone offline so a stuck
@@ -129,6 +163,7 @@ module.exports = {
   setOnline: setOnlineStatus(true),
   setOffline: setOnlineStatus(false),
   dailyReset,
+  syncOnlineFromHrms,
   getMyMeetingMode,
   setMyMeetingMode,
 };

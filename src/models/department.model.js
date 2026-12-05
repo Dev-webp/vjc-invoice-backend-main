@@ -409,6 +409,27 @@ const getRedFlagCountToday = async (staffId) => {
 };
 // ▲▲▲ NEW block ends here ▲▲▲
 
+// Sets is_online from the HRMS check-in list: checked in on HRMS = online here, anyone else = offline.
+// Returns the staff who just came online, so pending leads can be drained to them.
+const setOnlineFromCheckedIn = async (checkedInEmails) => {
+  const before = await pool.query(`SELECT staff_id, department_id, is_online FROM department_staff`);
+  const updated = await pool.query(
+    `UPDATE department_staff ds
+     SET is_online = (LOWER(u.email) = ANY($1::text[]))
+     FROM users u
+     WHERE u.id = ds.staff_id
+     RETURNING ds.staff_id, ds.department_id, ds.is_online`,
+    [checkedInEmails]
+  );
+  const wasOnline = new Set(before.rows.filter((r) => r.is_online).map((r) => `${r.staff_id}:${r.department_id}`));
+  const newlyOnline = updated.rows.filter((r) => r.is_online && !wasOnline.has(`${r.staff_id}:${r.department_id}`));
+  return {
+    total: updated.rowCount,
+    online: updated.rows.filter((r) => r.is_online).length,
+    newlyOnline,
+  };
+};
+
 // ▼▼▼ NEW — online/offline staff status (HRM login/logout sync) ▼▼▼
 const setStaffOnlineByEmail = async (email, isOnline) => {
   const result = await pool.query(
@@ -433,6 +454,7 @@ module.exports = {
   addRedFlag,
   getRedFlagCountToday,
     setStaffOnlineByEmail,
+    setOnlineFromCheckedIn,
   getDepartmentIdByKeywordMatch,
   setMeetingMode,
   getMeetingStatus,

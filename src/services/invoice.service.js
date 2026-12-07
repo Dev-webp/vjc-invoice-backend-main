@@ -43,15 +43,6 @@ const invoiceService = {
     const approved = await invoiceRepository.approve(token);
     if (!approved) throw new Error('Already processed'); // another chairman decided first
 
-    // NEW — approving a sale/discount created from a lead closes that lead
-    if (approved.lead_id) {
-      try {
-        await pool.query(`UPDATE leads SET status = 'Closed' WHERE id = $1`, [approved.lead_id]);
-      } catch (err) {
-        console.error('Could not close lead after invoice approval (non-fatal):', err.message);
-      }
-    }
-
     if (approved.is_discount_only) {
       return approved; // discount-only approval — no payment yet, skip customer update / client mail
     }
@@ -144,15 +135,6 @@ const invoiceService = {
 
        const approved = await invoiceRepository.approveById(id);
     if (!approved) throw new Error('Already processed'); // another chairman decided first
-
-    // NEW — approving a sale/discount created from a lead closes that lead
-    if (approved.lead_id) {
-      try {
-        await pool.query(`UPDATE leads SET status = 'Closed' WHERE id = $1`, [approved.lead_id]);
-      } catch (err) {
-        console.error('Could not close lead after invoice approval (non-fatal):', err.message);
-      }
-    }
 
     if (approved.is_discount_only) {
       return approved; // discount-only approval — no payment yet, skip customer update / client mail

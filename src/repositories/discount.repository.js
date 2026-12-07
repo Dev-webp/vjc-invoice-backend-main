@@ -6,13 +6,18 @@ const discountRepository = {
     const result = await pool.query(
       `INSERT INTO discount_requests
         (lead_id, item_id, item_version, price_mode, gst_rate_bp, fee_paise,
-         requested_paise, requested_by, requested_reason, validity_hours)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+         requested_paise, requested_by, requested_reason, validity_hours, customer_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
        RETURNING *`,
       [r.lead_id, r.item_id, r.item_version, r.price_mode, r.gst_rate_bp, r.fee_paise,
-       r.requested_paise, r.requested_by || null, r.requested_reason, r.validity_hours]
+       r.requested_paise, r.requested_by || null, r.requested_reason, r.validity_hours, r.customer_id || null]
     );
     return result.rows[0];
+  },
+
+  getCustomer: async (id) => {
+    const r = await pool.query('SELECT id, lead_id FROM customers WHERE id = $1', [id]);
+    return r.rows[0];
   },
 
   getById: async (id) => {

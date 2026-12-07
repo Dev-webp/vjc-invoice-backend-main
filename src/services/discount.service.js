@@ -123,11 +123,18 @@ const notifyApproval = async (request) => {
   await sendLogged({ requestId: request.id, to: lead.email, kind: 'discount_approved_customer', ...customerMail });
 };
 
+const { customerGateErrors } = require('../utils/customerGate');
+
 const discountService = {
 
   createRequest: async (body, actor) => {
     const errors = validateDiscountRequest(body);
     if (errors.length) throw new Error(errors.join('; '));
+
+    // Customer first: the lead must have its customer saved before a discount is requested.
+    const customer = body.customer_id ? await repo.getCustomer(body.customer_id) : null;
+    const gateErrors = customerGateErrors({ customer, leadId: body.lead_id });
+    if (gateErrors.length) throw new Error(gateErrors.join('; '));
 
     const lead = await repo.getLeadContact(body.lead_id);
     if (!lead) throw new Error('Lead not found');
@@ -152,6 +159,7 @@ const discountService = {
       requested_by: actor?.id,
       requested_reason: String(body.reason).trim(),
       validity_hours: Number(body.validity_hours),
+      customer_id: customer.id,
     });
 
     await notifyDirectors(request);

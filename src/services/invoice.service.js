@@ -3,6 +3,7 @@ const { generateInvoiceNumber, generateToken } = require('../models/invoice');
 const emailService = require('./email.service');
 const { priceExclusive, toPaise, PRICE_MODES } = require('../utils/pricing');
 const { checkApprovalForInvoice } = require('../utils/discountRules');
+const { customerGateErrors } = require('../utils/customerGate');
 
 const pool = require('../config/db');
 
@@ -53,6 +54,13 @@ const invoiceService = {
 },
 
   createInvoice: async (data) => {
+    // Customer first: an invoice needs a saved customer (and the lead's customer, when from a lead).
+    const custRow = data.customer_id
+      ? (await pool.query('SELECT id, lead_id FROM customers WHERE id = $1', [data.customer_id])).rows[0]
+      : null;
+    const custErrors = customerGateErrors({ customer: custRow, leadId: data.lead_id });
+    if (custErrors.length) throw new Error(custErrors.join('; '));
+
     const invoice_number = await generateInvoiceNumber(data.created_by);
     const chairman_token = generateToken();
 

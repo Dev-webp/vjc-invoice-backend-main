@@ -110,21 +110,21 @@ LIMIT $${i} OFFSET $${i + 1}
       customer_id, name, email, phone, company,
       service_type,
       type, status, address, city, state,
-      pincode, gstin, notes, created_by
+      pincode, gstin, notes, created_by, lead_id
     } = data;
 
     const result = await pool.query(
       `INSERT INTO customers
 (customer_id, name, email, phone, company, service_type, type, status,
- address, city, state, pincode, gstin, notes, created_by)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+ address, city, state, pincode, gstin, notes, created_by, lead_id)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
 RETURNING *`,
       [
         customer_id, name, email, phone, company,
         service_type,
         type, status,
         address, city, state, pincode, gstin, notes,
-        created_by
+        created_by, lead_id || null
       ]
     );
     return result.rows[0];

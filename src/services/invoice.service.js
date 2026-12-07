@@ -1,8 +1,47 @@
 const invoiceRepository = require('../repositories/invoice.repository');
 const { generateInvoiceNumber, generateToken } = require('../models/invoice');
 const emailService = require('./email.service');
+const { priceExclusive, toPaise, PRICE_MODES } = require('../utils/pricing');
 
 const pool = require('../config/db');
+
+// Step 1 — server-side pricing for "Excluding Tax" (GST exclusive) invoices.
+// The browser's base / GST / total are ignored; the pricing engine computes them
+// from the fee and discount, and the result is stored as a snapshot.
+// "Including Tax" invoices keep their current behaviour until they are moved over.
+const buildExclusiveSnapshot = (data) => {
+  const rateBp = Math.round(Number(data.tax_percent || 0) * 100);
+  const feePaise = toPaise(data.total_amount || 0);
+  const discountPaise = toPaise(data.discount || 0);
+
+  const priced = priceExclusive({ feePaise, discountPaise, rateBp });
+
+  // Pass-through lines (taxable: false) are added on top of the GST-priced fee.
+  const passThroughPaise = (Array.isArray(data.items) ? data.items : [])
+    .filter((it) => it && it.taxable === false)
+    .reduce((sum, it) => sum + toPaise(it.amount || 0), 0);
+
+  const grandPaise = priced.payable + passThroughPaise;
+  const paidPaise = toPaise(data.paid_amount || 0);
+  const balancePaise = Math.max(grandPaise - paidPaise, 0);
+
+  return {
+    subtotal: priced.base / 100,
+    tax_amount: priced.gst / 100,
+    grand_total: grandPaise / 100,
+    balance_amount: balancePaise / 100,
+    price_snapshot: {
+      price_mode: PRICE_MODES.EXCLUSIVE,
+      rate_bp: rateBp,
+      fee_paise: feePaise,
+      discount_paise: discountPaise,
+      base_paise: priced.base,
+      gst_paise: priced.gst,
+      payable_paise: priced.payable,
+      pass_through_paise: passThroughPaise,
+    },
+  };
+};
 
 const invoiceService = {
 
@@ -15,8 +54,16 @@ const invoiceService = {
   createInvoice: async (data) => {
     const invoice_number = await generateInvoiceNumber(data.created_by);
     const chairman_token = generateToken();
+
+    // Never accept a snapshot from the request body; only the server sets it.
+    let pricing = { price_snapshot: null };
+    if (data.invoice_type === 'Excluding Tax') {
+      pricing = buildExclusiveSnapshot(data); // throws on a bad fee/discount → 400
+    }
+
     const invoice = await invoiceRepository.create({
       ...data,
+      ...pricing,
       invoice_number,
       chairman_token,
     });

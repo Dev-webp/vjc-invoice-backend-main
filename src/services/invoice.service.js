@@ -1,8 +1,48 @@
 const invoiceRepository = require('../repositories/invoice.repository');
 const { generateInvoiceNumber, generateToken } = require('../models/invoice');
 const emailService = require('./email.service');
+const { priceExclusive, toPaise, PRICE_MODES } = require('../utils/pricing');
+const { checkApprovalForInvoice } = require('../utils/discountRules');
 
 const pool = require('../config/db');
+
+// Step 1 — server-side pricing for "Excluding Tax" (GST exclusive) invoices.
+// The browser's base / GST / total are ignored; the pricing engine computes them
+// from the fee and discount, and the result is stored as a snapshot.
+// "Including Tax" invoices keep their current behaviour until they are moved over.
+const buildExclusiveSnapshot = (data) => {
+  const rateBp = Math.round(Number(data.tax_percent || 0) * 100);
+  const feePaise = toPaise(data.total_amount || 0);
+  const discountPaise = toPaise(data.discount || 0);
+
+  const priced = priceExclusive({ feePaise, discountPaise, rateBp });
+
+  // Pass-through lines (taxable: false) are added on top of the GST-priced fee.
+  const passThroughPaise = (Array.isArray(data.items) ? data.items : [])
+    .filter((it) => it && it.taxable === false)
+    .reduce((sum, it) => sum + toPaise(it.amount || 0), 0);
+
+  const grandPaise = priced.payable + passThroughPaise;
+  const paidPaise = toPaise(data.paid_amount || 0);
+  const balancePaise = Math.max(grandPaise - paidPaise, 0);
+
+  return {
+    subtotal: priced.base / 100,
+    tax_amount: priced.gst / 100,
+    grand_total: grandPaise / 100,
+    balance_amount: balancePaise / 100,
+    price_snapshot: {
+      price_mode: PRICE_MODES.EXCLUSIVE,
+      rate_bp: rateBp,
+      fee_paise: feePaise,
+      discount_paise: discountPaise,
+      base_paise: priced.base,
+      gst_paise: priced.gst,
+      payable_paise: priced.payable,
+      pass_through_paise: passThroughPaise,
+    },
+  };
+};
 
 const invoiceService = {
 
@@ -15,11 +55,49 @@ const invoiceService = {
   createInvoice: async (data) => {
     const invoice_number = await generateInvoiceNumber(data.created_by);
     const chairman_token = generateToken();
-    const invoice = await invoiceRepository.create({
-      ...data,
-      invoice_number,
-      chairman_token,
-    });
+
+    // Never accept a snapshot from the request body; only the server sets it.
+    let pricing = { price_snapshot: null };
+    if (data.invoice_type === 'Excluding Tax') {
+      pricing = buildExclusiveSnapshot(data); // throws on a bad fee/discount → 400
+    }
+
+    // Step 4 — an invoice that uses an approved discount must match that approval exactly.
+    let discountRequestId = null;
+    if (data.discount_request_id) {
+      const { rows } = await pool.query('SELECT * FROM discount_requests WHERE id = $1', [data.discount_request_id]);
+      const errors = checkApprovalForInvoice({
+        request: rows[0],
+        now: new Date(),
+        leadId: data.lead_id,
+        feePaise: toPaise(data.total_amount || 0),
+        discountPaise: toPaise(data.discount || 0),
+        rateBp: Math.round(Number(data.tax_percent || 0) * 100),
+        invoiceType: data.invoice_type,
+      });
+      if (errors.length) throw new Error(errors.join('; '));
+
+      discountRequestId = rows[0].id;
+      pricing.price_snapshot.discount_request_id = discountRequestId;
+      pricing.price_snapshot.approved_expires_at = rows[0].expires_at;
+    }
+
+    let invoice;
+    try {
+      invoice = await invoiceRepository.create({
+        ...data,
+        ...pricing,
+        discount_request_id: discountRequestId,
+        invoice_number,
+        chairman_token,
+      });
+    } catch (err) {
+      // The unique index allows only one invoice per approval.
+      if (err.code === '23505' && String(err.constraint).includes('discount_request')) {
+        throw new Error('This discount approval has already been used on another invoice');
+      }
+      throw err;
+    }
 
     // NEW — fetch sales consultant name for the chairman mail
     let salesConsultantName = '—';
@@ -41,15 +119,7 @@ const invoiceService = {
     if (invoice.status !== 'Pending') throw new Error('Already processed');
 
     const approved = await invoiceRepository.approve(token);
-
-    // NEW — approving a sale/discount created from a lead closes that lead
-    if (approved.lead_id) {
-      try {
-        await pool.query(`UPDATE leads SET status = 'Closed' WHERE id = $1`, [approved.lead_id]);
-      } catch (err) {
-        console.error('Could not close lead after invoice approval (non-fatal):', err.message);
-      }
-    }
+    if (!approved) throw new Error('Already processed'); // another chairman decided first
 
     if (approved.is_discount_only) {
       return approved; // discount-only approval — no payment yet, skip customer update / client mail
@@ -110,7 +180,9 @@ const invoiceService = {
     const invoice = await invoiceRepository.getByToken(token);
     if (!invoice) throw new Error('Invalid token');
     if (invoice.status !== 'Pending') throw new Error('Already processed');
-    return await invoiceRepository.reject(token);
+    const rejected = await invoiceRepository.reject(token);
+    if (!rejected) throw new Error('Already processed'); // another chairman decided first
+    return rejected;
   },
 
 // ✅ NEW: Dashboard-based Approve/Reject (chairman logged in, no token)
@@ -140,15 +212,7 @@ const invoiceService = {
     if (invoice.status !== 'Pending') throw new Error('Already processed');
 
        const approved = await invoiceRepository.approveById(id);
-
-    // NEW — approving a sale/discount created from a lead closes that lead
-    if (approved.lead_id) {
-      try {
-        await pool.query(`UPDATE leads SET status = 'Closed' WHERE id = $1`, [approved.lead_id]);
-      } catch (err) {
-        console.error('Could not close lead after invoice approval (non-fatal):', err.message);
-      }
-    }
+    if (!approved) throw new Error('Already processed'); // another chairman decided first
 
     if (approved.is_discount_only) {
       return approved; // discount-only approval — no payment yet, skip customer update / client mail
@@ -204,7 +268,9 @@ const invoiceService = {
     const invoice = await invoiceRepository.getById(id);
     if (!invoice) throw new Error('Invoice not found');
     if (invoice.status !== 'Pending') throw new Error('Already processed');
-    return await invoiceRepository.rejectById(id);
+    const rejected = await invoiceRepository.rejectById(id);
+    if (!rejected) throw new Error('Already processed'); // another chairman decided first
+    return rejected;
   },
 
   // ─── NEW: Dashboard "Download PDF" ───────────────────────

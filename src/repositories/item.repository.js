@@ -47,15 +47,18 @@ const itemRepository = {
     const result = await pool.query(
       `INSERT INTO items
         (item_id, service_name, category, country, price, gst,
-         duration, documents, description, status, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+         duration, documents, description, status, created_by,
+         price_mode, gst_rate_bp, sac, effective_from, version, active)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,1,TRUE)
        RETURNING *`,
       [item_id, service_name, category, country,
-       price, gst, duration, documents, description, status, created_by || null]
+       price, gst, duration, documents, description, status, created_by || null,
+       data.price_mode, data.gst_rate_bp, data.sac || null, data.effective_from || null]
     );
     return result.rows[0];
   },
 
+  // Edits the current item fields. Version bumps are handled by the service layer.
   update: async (id, data) => {
     const {
       service_name, category, country, price, gst,
@@ -66,19 +69,42 @@ const itemRepository = {
       `UPDATE items SET
         service_name=$1, category=$2, country=$3, price=$4,
         gst=$5, duration=$6, documents=$7, description=$8,
-        status=$9, updated_at=NOW()
+        status=$9, price_mode=$11, gst_rate_bp=$12, sac=$13,
+        effective_from=$14, version=$15, updated_at=NOW()
        WHERE id=$10 RETURNING *`,
       [service_name, category, country, price, gst,
-       duration, documents, description, status, id]
+       duration, documents, description, status, id,
+       data.price_mode, data.gst_rate_bp, data.sac || null,
+       data.effective_from || null, data.version]
     );
     return result.rows[0];
   },
 
-  delete: async (id) => {
+  // Deactivate instead of delete: referenced services must stay in the database.
+  setActive: async (id, active) => {
     const result = await pool.query(
-      'DELETE FROM items WHERE id = $1 RETURNING *', [id]
+      'UPDATE items SET active = $2, updated_at = NOW() WHERE id = $1 RETURNING *',
+      [id, active]
     );
     return result.rows[0];
+  },
+
+  insertVersion: async (itemId, v) => {
+    await pool.query(
+      `INSERT INTO item_versions
+        (item_id, version, price, price_mode, gst_rate_bp, sac, effective_from, changed_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [itemId, v.version, v.price, v.price_mode, v.gst_rate_bp, v.sac || null,
+       v.effective_from || null, v.changed_by || null]
+    );
+  },
+
+  audit: async ({ entity, entityId, action, actorId, details }) => {
+    await pool.query(
+      `INSERT INTO audit_log (entity, entity_id, action, actor_id, details)
+       VALUES ($1,$2,$3,$4,$5)`,
+      [entity, entityId, action, actorId || null, details ? JSON.stringify(details) : null]
+    );
   },
 
   getStats: async (role, userId) => {

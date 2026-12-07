@@ -41,3 +41,49 @@ test('expiry is shown in IST', () => {
   // 10:00 UTC is 15:30 IST
   assert.match(formatIST(new Date('2026-12-08T10:00:00Z')), /03:30 PM IST/);
 });
+
+const { checkApprovalForInvoice } = require('../src/utils/discountRules');
+
+const approved = {
+  id: 7, status: 'Approved', lead_id: 5, fee_paise: '10000000', approved_paise: '1000000',
+  gst_rate_bp: 1800, price_mode: 'exclusive', expires_at: new Date('2026-12-09T10:00:00Z'),
+};
+const invoiceOk = {
+  request: approved, now: new Date('2026-12-08T10:00:00Z'), leadId: 5,
+  feePaise: 10000000, discountPaise: 1000000, rateBp: 1800, invoiceType: 'Excluding Tax',
+};
+
+test('a matching, unexpired approval passes', () => {
+  assert.deepEqual(checkApprovalForInvoice(invoiceOk), []);
+});
+
+test('an expired approval is rejected', () => {
+  const errors = checkApprovalForInvoice({ ...invoiceOk, now: new Date('2026-12-10T00:00:00Z') });
+  assert.ok(errors.some((e) => /expired/.test(e)));
+});
+
+test('a pending or rejected approval is rejected', () => {
+  assert.ok(checkApprovalForInvoice({ ...invoiceOk, request: { ...approved, status: 'Pending' } }).length > 0);
+  assert.ok(checkApprovalForInvoice({ ...invoiceOk, request: { ...approved, status: 'Rejected' } }).length > 0);
+});
+
+test('a different lead, fee, discount or GST rate is rejected', () => {
+  assert.ok(checkApprovalForInvoice({ ...invoiceOk, leadId: 6 }).some((e) => /different lead/.test(e)));
+  assert.ok(checkApprovalForInvoice({ ...invoiceOk, feePaise: 9999999 }).some((e) => /fee differs/.test(e)));
+  assert.ok(checkApprovalForInvoice({ ...invoiceOk, discountPaise: 500000 }).some((e) => /discount differs/.test(e)));
+  assert.ok(checkApprovalForInvoice({ ...invoiceOk, rateBp: 1200 }).some((e) => /GST rate differs/.test(e)));
+});
+
+test('the invoice tax type must match the approved pricing mode', () => {
+  assert.ok(checkApprovalForInvoice({ ...invoiceOk, invoiceType: 'Including Tax' }).some((e) => /tax type/.test(e)));
+});
+
+test('inclusive-priced approvals are not accepted yet', () => {
+  const inc = { ...approved, price_mode: 'inclusive' };
+  const errors = checkApprovalForInvoice({ ...invoiceOk, request: inc, invoiceType: 'Including Tax' });
+  assert.ok(errors.some((e) => /not supported yet/.test(e)));
+});
+
+test('a missing approval is reported', () => {
+  assert.deepEqual(checkApprovalForInvoice({ ...invoiceOk, request: null }), ['Discount approval not found']);
+});

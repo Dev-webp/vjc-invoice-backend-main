@@ -2,6 +2,7 @@ const invoiceRepository = require('../repositories/invoice.repository');
 const { generateInvoiceNumber, generateToken } = require('../models/invoice');
 const emailService = require('./email.service');
 const { priceExclusive, toPaise, PRICE_MODES } = require('../utils/pricing');
+const { checkApprovalForInvoice } = require('../utils/discountRules');
 
 const pool = require('../config/db');
 
@@ -61,12 +62,42 @@ const invoiceService = {
       pricing = buildExclusiveSnapshot(data); // throws on a bad fee/discount → 400
     }
 
-    const invoice = await invoiceRepository.create({
-      ...data,
-      ...pricing,
-      invoice_number,
-      chairman_token,
-    });
+    // Step 4 — an invoice that uses an approved discount must match that approval exactly.
+    let discountRequestId = null;
+    if (data.discount_request_id) {
+      const { rows } = await pool.query('SELECT * FROM discount_requests WHERE id = $1', [data.discount_request_id]);
+      const errors = checkApprovalForInvoice({
+        request: rows[0],
+        now: new Date(),
+        leadId: data.lead_id,
+        feePaise: toPaise(data.total_amount || 0),
+        discountPaise: toPaise(data.discount || 0),
+        rateBp: Math.round(Number(data.tax_percent || 0) * 100),
+        invoiceType: data.invoice_type,
+      });
+      if (errors.length) throw new Error(errors.join('; '));
+
+      discountRequestId = rows[0].id;
+      pricing.price_snapshot.discount_request_id = discountRequestId;
+      pricing.price_snapshot.approved_expires_at = rows[0].expires_at;
+    }
+
+    let invoice;
+    try {
+      invoice = await invoiceRepository.create({
+        ...data,
+        ...pricing,
+        discount_request_id: discountRequestId,
+        invoice_number,
+        chairman_token,
+      });
+    } catch (err) {
+      // The unique index allows only one invoice per approval.
+      if (err.code === '23505' && String(err.constraint).includes('discount_request')) {
+        throw new Error('This discount approval has already been used on another invoice');
+      }
+      throw err;
+    }
 
     // NEW — fetch sales consultant name for the chairman mail
     let salesConsultantName = '—';

@@ -61,11 +61,50 @@ const formatIST = (date) => {
   return `${text.replace(/\b(am|pm)\b/, (m) => m.toUpperCase())} IST`;
 };
 
+// Checks an approved discount against the invoice being created (spec section 03, "Invoice").
+// Every number must match what the director approved; anything else is rejected.
+// `request` is the discount_requests row; amounts are integer paise.
+const checkApprovalForInvoice = ({ request, now = new Date(), leadId, feePaise, discountPaise, rateBp, invoiceType }) => {
+  if (!request) return ['Discount approval not found'];
+
+  const errors = [];
+  if (request.status === 'Approved' && !isApprovalUsable(request, now)) {
+    errors.push('Discount approval has expired; a new approval is needed');
+  } else if (request.status !== 'Approved') {
+    errors.push(`Discount approval is ${request.status}, so it cannot be used`);
+  }
+
+  if (Number(request.lead_id) !== Number(leadId)) {
+    errors.push('Discount approval belongs to a different lead');
+  }
+  if (Number(request.fee_paise) !== Number(feePaise)) {
+    errors.push('Invoice fee differs from the approved service price');
+  }
+  if (Number(request.approved_paise) !== Number(discountPaise)) {
+    errors.push('Invoice discount differs from the approved discount');
+  }
+  if (Number(request.gst_rate_bp) !== Number(rateBp)) {
+    errors.push('Invoice GST rate differs from the approved rate');
+  }
+
+  const invoiceMode = invoiceType === 'Excluding Tax' ? 'exclusive'
+    : invoiceType === 'Including Tax' ? 'inclusive' : null;
+  if (invoiceMode !== request.price_mode) {
+    errors.push('Invoice tax type differs from the approved pricing mode');
+  }
+  if (request.price_mode === 'inclusive') {
+    errors.push('Approved discounts on inclusive-priced services are not supported yet');
+  }
+
+  return errors;
+};
+
 module.exports = {
   VALIDITY_HOURS,
   BASES,
   validateDiscountRequest,
   computeExpiry,
   isApprovalUsable,
+  checkApprovalForInvoice,
   formatIST,
 };

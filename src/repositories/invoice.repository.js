@@ -72,7 +72,8 @@ const {
        original_invoice_id,
       is_discount_only,
       lead_id,
-      price_snapshot
+      price_snapshot,
+      discount_request_id
     } = data;
     console.log("INSERT DEBUG:", {
   invoice_number,
@@ -87,11 +88,11 @@ const {
    items, invoice_type, currency, invoice_date, payment_mode, reference_no,
 subtotal, tax_percent, tax_type, tax_amount, total_amount, discount,
    grand_total, paid_amount, balance_amount,
-     due_date, service_type, state_by, notes, chairman_token, status, created_by, screenshot_base64,  original_invoice_id, pax, is_discount_only, lead_id, price_snapshot)
+     due_date, service_type, state_by, notes, chairman_token, status, created_by, screenshot_base64,  original_invoice_id, pax, is_discount_only, lead_id, price_snapshot, discount_request_id)
       VALUES (
 $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,
 $11,$12,$13,$14,$15,$16,$17,$18,
-$19,$20,$21,$22,$23,$24,'Pending',$25,$26,$27,$28,$29,$30,$31
+$19,$20,$21,$22,$23,$24,'Pending',$25,$26,$27,$28,$29,$30,$31,$32
 )
        RETURNING *`,
      [
@@ -106,7 +107,8 @@ $19,$20,$21,$22,$23,$24,'Pending',$25,$26,$27,$28,$29,$30,$31
   JSON.stringify(pax || []),   // ✅ NEW
   is_discount_only || false,
   lead_id || null,
-  price_snapshot ? JSON.stringify(price_snapshot) : null
+  price_snapshot ? JSON.stringify(price_snapshot) : null,
+  discount_request_id || null
 ]
     );
     return result.rows[0];

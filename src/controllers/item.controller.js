@@ -23,10 +23,7 @@ const itemController = {
   },
 create: async (req, res) => {
     try {
-      const item = await itemService.createItem({
-        ...req.body,
-        created_by: req.user?.id,
-      });
+      const item = await itemService.createItem(req.body, req.user?.id);
       res.json({ success: true, item });  // ✅ ఈ line missing ఉంది!
     } catch (err) {
       res.status(400).json({ success: false, message: err.message });
@@ -34,17 +31,18 @@ create: async (req, res) => {
   },
   update: async (req, res) => {
     try {
-      const item = await itemService.updateItem(req.params.id, req.body);
+      const item = await itemService.updateItem(req.params.id, req.body, req.user?.id);
       res.json({ success: true, item });
     } catch (err) {
       res.status(400).json({ success: false, message: err.message });
     }
   },
 
+  // "Delete" now deactivates the service; nothing is removed from the database.
   delete: async (req, res) => {
     try {
-      await itemService.deleteItem(req.params.id);
-      res.json({ success: true, message: 'Item deleted!' });
+      await itemService.deactivateItem(req.params.id, req.user?.id);
+      res.json({ success: true, message: 'Service deactivated' });
     } catch (err) {
       res.status(400).json({ success: false, message: err.message });
     }

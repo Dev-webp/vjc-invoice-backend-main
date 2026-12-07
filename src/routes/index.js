@@ -19,12 +19,14 @@ const recycleRoutes = require('./recycle.routes');
 const leadController = require('../controllers/lead.controller');
 const { verifyToken } = require('../middlewares/auth.middleware');
 const walkInRoutes = require('./walkin.routes');
+const discountRoutes = require('./discount.routes');
 
 // CSV Export - standalone endpoint (must be first, before use() calls)
 router.get('/export-leads-csv', verifyToken, leadController.exportCSV);
 router.use('/customers',          customerRoutes);
 router.use('/invoices',           invoiceRoutes);
 router.use('/items',              itemRoutes);
+router.use('/discount-requests',  discountRoutes);
 router.use('/quotes',             quoteRoutes);
 router.use('/sales-invoices',     salesInvoiceRoutes);
 router.use('/payments',           paymentRoutes);

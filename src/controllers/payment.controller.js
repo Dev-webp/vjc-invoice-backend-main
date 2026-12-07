@@ -73,7 +73,11 @@ const remind = async (req, res) => {
 // PUT /api/payments/:id/record
 const record = async (req, res) => {
   try {
-    const data = await repo.recordPayment(req.params.id, req.body);
+    const data = await repo.recordPayment(
+      req.params.id,
+      { ...req.body, recorded_by: req.user?.id || null },
+      req.headers["idempotency-key"] || null
+    );
     res.json(data);
   } catch (err) {
     res.status(500).json({ error: err.message });

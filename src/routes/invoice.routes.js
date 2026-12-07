@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const invoiceController = require('../controllers/invoice.controller');
+const paymentControls = require('../controllers/paymentControls.controller');
 
 const { verifyToken, chairmanOnly } = require('../middlewares/auth.middleware');  // CHANGED: added chairmanOnly
 
@@ -9,7 +10,9 @@ router.get('/rejected', verifyToken, invoiceController.getRejected);            
 router.put('/:id/approve', verifyToken, chairmanOnly, invoiceController.approveById);  // NEW
 router.put('/:id/reject',  verifyToken, chairmanOnly, invoiceController.rejectById);   // NEW
 
-router.get('/',    verifyToken, invoiceController.getAll);           // ← ADD
+router.get('/',    verifyToken, invoiceController.getAll);
+router.get('/:id/ledger', verifyToken, paymentControls.ledger);                 // Step 6
+router.post('/:id/adjustments', verifyToken, chairmanOnly, paymentControls.addAdjustment); // Step 6: credit/debit notes           // ← ADD
 
 // CSV Export Routes - must be before /:id routes
 router.get('/export/csv', verifyToken, invoiceController.exportCSV);

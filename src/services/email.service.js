@@ -12,7 +12,12 @@ const getChairmanEmails = async () => {
   } catch (err) {
     console.error('Could not load chairman emails:', err.message);
   }
-  if (process.env.CHAIRMAN_EMAIL) emails.add(process.env.CHAIRMAN_EMAIL.trim().toLowerCase());
+  // CHAIRMAN_EMAIL may hold several addresses separated by commas
+  (process.env.CHAIRMAN_EMAIL || '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean)
+    .forEach((e) => emails.add(e));
   return [...emails];
 };
 

@@ -1,6 +1,59 @@
 const itemService = require('../services/item.service');
+const { priceCharge, toPaise, formatRupees } = require('../utils/pricing');
 
 const itemController = {
+
+  // GET /api/items/:id/price?discount_percent=10 — server-computed money preview
+  // for the Convert-to-Sale / Discount screens. Fee, mode and GST rate always
+  // come from the service master; the client never computes totals.
+  getPrice: async (req, res) => {
+    try {
+      const item = await itemService.getItemById(req.params.id);
+      if (!item || !item.active) {
+        return res.status(404).json({ success: false, message: 'Service not found or inactive' });
+      }
+      if (item.gst_rate_bp === null || item.gst_rate_bp === undefined) {
+        return res.status(400).json({ success: false, message: 'This service has no GST rate configured' });
+      }
+      const feePaise = toPaise(item.price);
+      const pct = Number(req.query.discount_percent || 0);
+      if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+        return res.status(400).json({ success: false, message: 'discount_percent must be between 0 and 100' });
+      }
+      const discountPaise = Math.round((feePaise * pct) / 100);
+      const priced = priceCharge({
+        mode: item.price_mode,
+        feePaise,
+        discountPaise,
+        rateBp: Number(item.gst_rate_bp),
+      });
+      res.json({
+        success: true,
+        item: {
+          id: item.id,
+          service_name: item.service_name,
+          price_mode: item.price_mode,
+          gst_rate_bp: item.gst_rate_bp,
+          version: item.version,
+        },
+        fee: formatRupees(feePaise),
+        discount_percent: pct,
+        discount: formatRupees(discountPaise),
+        base: formatRupees(priced.base),
+        gst: formatRupees(priced.gst),
+        payable: formatRupees(priced.payable),
+        // paise values for callers that need exact math
+        base_paise: priced.base,
+        gst_paise: priced.gst,
+        payable_paise: priced.payable,
+        fee_paise: feePaise,
+        discount_paise: discountPaise,
+      });
+    } catch (err) {
+      res.status(400).json({ success: false, message: err.message });
+    }
+  },
+
 
   getAll: async (req, res) => {
     try {

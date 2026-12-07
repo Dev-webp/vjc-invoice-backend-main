@@ -258,11 +258,11 @@ const recordPayment = async (id, data) => {
   }
 
   // ------------------------------------------------------------
-  // Close the originating lead once a real payment is recorded.
-  // Discount-only approvals have no payment, so they never close the lead.
+  // Close the originating lead only when the invoice is FULLY paid (balance is 0).
+  // Partial payments keep the lead open. Discount-only invoices never close it.
   // Non-fatal: a failure here must not undo the recorded payment.
   // ------------------------------------------------------------
-  if (updatedInvoice?.lead_id && !updatedInvoice.is_discount_only && newPaidAmount > 0) {
+  if (updatedInvoice?.lead_id && !updatedInvoice.is_discount_only && newBalanceAmount <= 0 && newPaidAmount > 0) {
     try {
       await pool.query(`UPDATE leads SET status = 'Closed' WHERE id = $1`, [updatedInvoice.lead_id]);
     } catch (err) {

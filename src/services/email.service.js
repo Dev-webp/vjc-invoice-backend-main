@@ -1,5 +1,6 @@
 const transporter = require('../config/email');
 const pool = require('../config/db');
+const { taxBreakdown, visibleLines } = require('../utils/invoiceTax');
 
 // All chairman accounts get the approval request. CHAIRMAN_EMAIL is kept as a fallback.
 const getChairmanEmails = async () => {
@@ -246,12 +247,13 @@ Regards,
   },
 
   sendClientInvoiceMail: async (invoice) => {
-    // ── derive CGST / SGST split (matches the PDF invoice template) ────────
-    const taxAmountTotal = Number(invoice.tax_amount || 0);
-const isIGST = (invoice.tax_type || "CGST_SGST") === "IGST";
-    const halfTaxPercent = (Number(invoice.tax_percent || 0) / 2).toFixed(0);
-    const cgstAmount = (taxAmountTotal / 2);
-    const sgstAmount = (taxAmountTotal / 2);
+    // ── tax split from the stored breakdown (same source as the PDF) ───────
+    const tax = taxBreakdown(invoice);
+    const isIGST = tax.isIGST;
+    const taxAmountTotal = isIGST ? tax.igst : tax.cgst + tax.sgst;
+    const halfTaxPercent = tax.halfRate;
+    const cgstAmount = tax.cgst;
+    const sgstAmount = tax.sgst;
 
     const grandTotalNum = Number(invoice.grand_total || invoice.total_amount || 0);
     const subtotalNum = Number(invoice.subtotal || 0);
@@ -443,7 +445,7 @@ ${!(invoice.pax && invoice.pax.length > 0) ? `
 ` : ''}
 ${isIGST ? `
 <tr>
-  <td style="padding:4px 0;color:#333;font-weight:600;">IGST (${invoice.tax_percent || 18}%) :</td>
+  <td style="padding:4px 0;color:#333;font-weight:600;">IGST (${tax.rate}%) :</td>
   <td style="padding:4px 0;text-align:right;font-weight:700;color:#222;">
     INR ${taxAmountTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
   </td>
@@ -548,11 +550,14 @@ ${invoice.due_date ? new Date(invoice.due_date).toLocaleDateString("en-GB").repl
     console.log('✅ Client mail sent!');
   },
   buildClientInvoiceHtml: (invoice) => {
-    const taxAmountTotal = Number(invoice.tax_amount || 0);
-const isIGST = invoice.tax_type === "IGST";
-    const halfTaxPercent = (Number(invoice.tax_percent || 0) / 2).toFixed(0);
-    const cgstAmount = (taxAmountTotal / 2);
-    const sgstAmount = (taxAmountTotal / 2);
+    // Tax rows come from the stored breakdown (spec section 04): exact paise,
+    // residual paisa goes to SGST/IGST, rate shown exactly (e.g. 2.5%, not 3%).
+    const tax = taxBreakdown(invoice);
+    const isIGST = tax.isIGST;
+    const taxAmountTotal = isIGST ? tax.igst : tax.cgst + tax.sgst;
+    const halfTaxPercent = tax.halfRate;
+    const cgstAmount = tax.cgst;
+    const sgstAmount = tax.sgst;
 
     const grandTotalNum = Number(invoice.grand_total || invoice.total_amount || 0);
     const subtotalNum = Number(invoice.subtotal || 0);
@@ -686,8 +691,8 @@ ${invoice.customer_gstin ? `<tr><td class="vjc-label" style="font-weight:700;pad
       try { items = typeof invoice.items === 'string' ? JSON.parse(invoice.items) : (invoice.items || []); } catch (e) { items = []; }
       if (!items.length || items.length < 2) return '';
 
-      const taxableItems = items.filter((it) => it.taxable !== false);
-      const passThroughItems = items.filter((it) => it.taxable === false);
+      // Zero-value lines are not printed (spec section 04).
+      const { taxable: taxableItems, passThrough: passThroughItems } = visibleLines(items);
 
       const renderRows = (arr) => arr.map((it, i) => `
         <tr style="${i % 2 === 0 ? 'background:#f8f9fa;' : ''}">
@@ -740,7 +745,7 @@ ${!(invoice.pax && invoice.pax.length > 0) ? `
 
 ${isIGST ? `
 <tr>
-  <td style="padding:4px 0;color:#333;font-weight:600;">IGST (${invoice.tax_percent || 18}%) :</td>
+  <td style="padding:4px 0;color:#333;font-weight:600;">IGST (${tax.rate}%) :</td>
   <td style="padding:4px 0;text-align:right;font-weight:700;color:#222;">
     INR ${taxAmountTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
   </td>

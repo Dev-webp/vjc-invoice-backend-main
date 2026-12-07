@@ -1,4 +1,20 @@
 const transporter = require('../config/email');
+const pool = require('../config/db');
+
+// All chairman accounts get the approval request. CHAIRMAN_EMAIL is kept as a fallback.
+const getChairmanEmails = async () => {
+  const emails = new Set();
+  try {
+    const r = await pool.query(
+      `SELECT email FROM users WHERE role = 'chairman' AND email IS NOT NULL AND email <> ''`
+    );
+    r.rows.forEach((row) => emails.add(row.email.trim().toLowerCase()));
+  } catch (err) {
+    console.error('Could not load chairman emails:', err.message);
+  }
+  if (process.env.CHAIRMAN_EMAIL) emails.add(process.env.CHAIRMAN_EMAIL.trim().toLowerCase());
+  return [...emails];
+};
 
 const emailService = {
 
@@ -207,9 +223,15 @@ Regards,
 </div>
     `;
 
+    const chairmanEmails = await getChairmanEmails();
+    if (chairmanEmails.length === 0) {
+      console.error('No chairman email configured; approval mail not sent for', invoice.invoice_number);
+      return;
+    }
+
     await transporter.sendMail({
       from: `"VJC Invoice" <${process.env.EMAIL_USER}>`,
-      to: process.env.CHAIRMAN_EMAIL,
+      to: chairmanEmails.join(','),
           subject: invoice.is_discount_only
        ? `Discount Approval From ${invoice.sales_consultant || 'Consultant'} - ${invoice.invoice_number}`
        : `Invoice Approval Required - ${invoice.invoice_number}`,

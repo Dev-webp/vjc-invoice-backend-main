@@ -41,6 +41,7 @@ const invoiceService = {
     if (invoice.status !== 'Pending') throw new Error('Already processed');
 
     const approved = await invoiceRepository.approve(token);
+    if (!approved) throw new Error('Already processed'); // another chairman decided first
 
     // NEW — approving a sale/discount created from a lead closes that lead
     if (approved.lead_id) {
@@ -110,7 +111,9 @@ const invoiceService = {
     const invoice = await invoiceRepository.getByToken(token);
     if (!invoice) throw new Error('Invalid token');
     if (invoice.status !== 'Pending') throw new Error('Already processed');
-    return await invoiceRepository.reject(token);
+    const rejected = await invoiceRepository.reject(token);
+    if (!rejected) throw new Error('Already processed'); // another chairman decided first
+    return rejected;
   },
 
 // ✅ NEW: Dashboard-based Approve/Reject (chairman logged in, no token)
@@ -140,6 +143,7 @@ const invoiceService = {
     if (invoice.status !== 'Pending') throw new Error('Already processed');
 
        const approved = await invoiceRepository.approveById(id);
+    if (!approved) throw new Error('Already processed'); // another chairman decided first
 
     // NEW — approving a sale/discount created from a lead closes that lead
     if (approved.lead_id) {
@@ -204,7 +208,9 @@ const invoiceService = {
     const invoice = await invoiceRepository.getById(id);
     if (!invoice) throw new Error('Invoice not found');
     if (invoice.status !== 'Pending') throw new Error('Already processed');
-    return await invoiceRepository.rejectById(id);
+    const rejected = await invoiceRepository.rejectById(id);
+    if (!rejected) throw new Error('Already processed'); // another chairman decided first
+    return rejected;
   },
 
   // ─── NEW: Dashboard "Download PDF" ───────────────────────

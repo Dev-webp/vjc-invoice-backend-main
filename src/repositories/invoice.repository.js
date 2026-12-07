@@ -114,7 +114,7 @@ $19,$20,$21,$22,$23,$24,'Pending',$25,$26,$27,$28,$29,$30
     const result = await pool.query(
       `UPDATE invoices
        SET status='Approved', approved_at=NOW()
-       WHERE chairman_token=$1
+       WHERE chairman_token=$1 AND status='Pending'
        RETURNING *`,
       [token]
     );
@@ -126,7 +126,7 @@ $19,$20,$21,$22,$23,$24,'Pending',$25,$26,$27,$28,$29,$30
     const result = await pool.query(
       `UPDATE invoices
        SET status='Rejected', rejected_at=NOW()
-       WHERE chairman_token=$1
+       WHERE chairman_token=$1 AND status='Pending'
        RETURNING *`,
       [token]
     );
@@ -146,7 +146,7 @@ $19,$20,$21,$22,$23,$24,'Pending',$25,$26,$27,$28,$29,$30
     const result = await pool.query(
       `UPDATE invoices
        SET status='Approved', approved_at=NOW()
-       WHERE id=$1
+       WHERE id=$1 AND status='Pending'
        RETURNING *`,
       [id]
     );
@@ -157,7 +157,7 @@ $19,$20,$21,$22,$23,$24,'Pending',$25,$26,$27,$28,$29,$30
     const result = await pool.query(
       `UPDATE invoices
        SET status='Rejected', rejected_at=NOW()
-       WHERE id=$1
+       WHERE id=$1 AND status='Pending'
        RETURNING *`,
       [id]
     );

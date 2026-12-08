@@ -70,7 +70,8 @@ const itemRepository = {
         service_name=$1, category=$2, country=$3, price=$4,
         gst=$5, duration=$6, documents=$7, description=$8,
         status=$9, price_mode=$11, gst_rate_bp=$12, sac=$13,
-        effective_from=$14, version=$15, updated_at=NOW()
+        effective_from=$14, version=$15, updated_at=NOW(),
+        active = ($9 = 'Active')
        WHERE id=$10 RETURNING *`,
       [service_name, category, country, price, gst,
        duration, documents, description, status, id,
@@ -83,7 +84,9 @@ const itemRepository = {
   // Deactivate instead of delete: referenced services must stay in the database.
   setActive: async (id, active) => {
     const result = await pool.query(
-      'UPDATE items SET active = $2, updated_at = NOW() WHERE id = $1 RETURNING *',
+      `UPDATE items SET active = $2,
+         status = CASE WHEN $2 THEN 'Active' ELSE 'Inactive' END,
+         updated_at = NOW() WHERE id = $1 RETURNING *`,
       [id, active]
     );
     return result.rows[0];

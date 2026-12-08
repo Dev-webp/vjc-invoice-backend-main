@@ -1,5 +1,7 @@
 const repo = require('../repositories/discount.repository');
 const transporter = require('../config/email');
+const invoiceService = require('./invoice.service');
+const pool = require('../config/db');
 const { validateDiscountRequest, computeExpiry, formatIST } = require('../utils/discountRules');
 const { priceCharge, toPaise, formatRupees } = require('../utils/pricing');
 
@@ -125,6 +127,60 @@ const notifyApproval = async (request) => {
 
 const { customerGateErrors } = require('../utils/customerGate');
 
+// Auto-creates the invoice from an approved discount (spec: approval → invoice).
+// Only GST-exclusive services are supported — the invoice checker rejects
+// inclusive approvals, so those are logged and skipped rather than failing
+// the approval itself.
+const createInvoiceFromApproval = async (request, actor) => {
+  if (request.price_mode !== 'exclusive') {
+    await repo.logNotification({
+      requestId: request.id, recipient: null,
+      kind: 'invoice_auto_created', status: 'Held',
+      lastError: 'inclusive-priced services cannot auto-create invoices yet',
+    });
+    return null;
+  }
+
+  const customer = await pool.query(
+    'SELECT id, name, email, state FROM customers WHERE id = $1', [request.customer_id]
+  ).then((r) => r.rows[0]);
+  const item = await repo.getItem(request.item_id);
+  if (!customer || !item) throw new Error('Customer or service missing for approved discount');
+
+  const invoice = await invoiceService.createInvoice({
+    customer_id: customer.id,
+    customer_name: customer.name,
+    customer_email: customer.email,
+    lead_id: request.lead_id,
+    created_by: request.requested_by || actor?.id || null,
+    invoice_type: 'Excluding Tax',
+    currency: 'INR',
+    invoice_date: new Date().toISOString().slice(0, 10),
+    payment_mode: null,
+    reference_no: null,
+    items: [{ description: item.service_name, amount: Number(request.fee_paise) / 100, taxable: true }],
+    pax: [],
+    service_type: item.service_name,
+    state_by: customer.state || 'Telangana',
+    tax_type: String(customer.state || '').toLowerCase() === 'telangana' ? 'CGST_SGST' : 'IGST',
+    tax_percent: Number(request.gst_rate_bp) / 100,
+    total_amount: Number(request.fee_paise) / 100,
+    discount: Number(request.approved_paise || request.requested_paise) / 100,
+    paid_amount: 0,
+    due_date: null,
+    notes: `Auto-created from approved discount request #${request.id}`,
+    discount_request_id: request.id,
+    is_discount_only: false,
+  });
+
+  await repo.logNotification({
+    requestId: request.id, recipient: null,
+    kind: 'invoice_auto_created', status: 'Sent',
+    lastError: `invoice ${invoice.invoice_number} created`,
+  });
+  return invoice;
+};
+
 const discountService = {
 
   createRequest: async (body, actor) => {
@@ -195,6 +251,18 @@ const discountService = {
       await notifyApproval(row);
     } catch (err) {
       console.error('Discount approval emails failed (approval kept):', err.message);
+    }
+
+    // Auto-create the invoice from the approved discount. Failures are logged
+    // but never roll back the approval — staff can still create it manually.
+    try {
+      await createInvoiceFromApproval(row, actor);
+    } catch (err) {
+      console.error('Auto invoice creation failed (approval kept):', err.message);
+      await repo.logNotification({
+        requestId: row.id, recipient: null,
+        kind: 'invoice_auto_created', status: 'Failed', lastError: err.message,
+      }).catch(() => {});
     }
     return row;
   },

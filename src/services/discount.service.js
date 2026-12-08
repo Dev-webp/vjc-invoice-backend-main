@@ -165,7 +165,7 @@ const createInvoiceFromApproval = async (request, actor) => {
     tax_type: String(customer.state || '').toLowerCase() === 'telangana' ? 'CGST_SGST' : 'IGST',
     tax_percent: Number(request.gst_rate_bp) / 100,
     total_amount: Number(request.fee_paise) / 100,
-    discount: Number(request.approved_paise || request.requested_paise) / 100,
+    discount: Number(request.approved_paise ?? request.requested_paise) / 100,
     paid_amount: 0,
     due_date: null,
     notes: `Auto-created from approved discount request #${request.id}`,

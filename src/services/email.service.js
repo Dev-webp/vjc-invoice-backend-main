@@ -15,7 +15,7 @@ const invoiceApiBaseUrl = (
 ).replace(/\/+$/, '');
 
 const getInvoiceApprovalRecipient = () => (
-  String(process.env.INVOICE_APPROVAL_EMAIL || 'srikanthjangeti29@gmail.com').trim().toLowerCase()
+  String(process.env.INVOICE_APPROVAL_EMAIL || 'vjcmani@gmail.com').trim().toLowerCase()
 );
 
 const emailService = {

@@ -26,7 +26,18 @@ const loadWithMocks = (t, servicePath, mocks) => {
   return service;
 };
 
-test('discount request stores travelers and priced add-on lines', async (t) => {
+test('discount request stores travelers, priced add-ons, and uses the configured approval recipient', async (t) => {
+  const previousApprovalEmail = process.env.DISCOUNT_APPROVAL_EMAIL;
+  const previousTestEmail = process.env.DISCOUNT_APPROVAL_TEST_EMAIL;
+  process.env.DISCOUNT_APPROVAL_EMAIL = 'approvals@example.com';
+  delete process.env.DISCOUNT_APPROVAL_TEST_EMAIL;
+  t.after(() => {
+    if (previousApprovalEmail === undefined) delete process.env.DISCOUNT_APPROVAL_EMAIL;
+    else process.env.DISCOUNT_APPROVAL_EMAIL = previousApprovalEmail;
+    if (previousTestEmail === undefined) delete process.env.DISCOUNT_APPROVAL_TEST_EMAIL;
+    else process.env.DISCOUNT_APPROVAL_TEST_EMAIL = previousTestEmail;
+  });
+
   let createdRequest;
   const sentMessages = [];
   const repository = {
@@ -73,6 +84,7 @@ test('discount request stores travelers and priced add-on lines', async (t) => {
     { description: 'VFS', amount_paise: 5000 },
   ]);
   assert.deepEqual(result.preview, { base: '1000.00', gst: '180.00', payable: '1230.00' });
+  assert.equal(sentMessages[0].to, 'approvals@example.com');
   assert.match(sentMessages[0].html, /Test 2/);
   assert.match(sentMessages[0].html, /Translation/);
   assert.match(sentMessages[0].html, /VFS/);

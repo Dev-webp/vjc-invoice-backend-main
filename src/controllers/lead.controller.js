@@ -49,6 +49,10 @@ const getLeadFilters = (query) => {
   if (dateFrom && (!isValidISODate(dateFrom) || !isValidISODate(dateTo) || dateFrom > dateTo)) {
     return { error: 'A valid date range is required' };
   }
+  const dateField = query.dateField || 'created';
+  if (!['created', 'assigned'].includes(dateField)) {
+    return { error: 'Date field must be created or assigned' };
+  }
 
   const serviceCategory = query.serviceCategory || query.serviceType;
   if (serviceCategory && !['study', 'immigration'].includes(serviceCategory)) {
@@ -59,15 +63,15 @@ const getLeadFilters = (query) => {
     return { error: 'Invalid department' };
   }
   const followup = query.followup;
-  if (followup && !['with', 'without', 'date'].includes(followup)) {
-    return { error: 'Follow-up filter must be with, without, or date' };
+  if (followup && !['with', 'without', 'date', 'pending', 'completed'].includes(followup)) {
+    return { error: 'Follow-up filter must be with, without, date, pending, or completed' };
   }
   const followupDate = query.followupDate;
   if (followupDate && !isValidISODate(followupDate)) {
     return { error: 'Follow-up date must be a valid YYYY-MM-DD date' };
   }
-  if (followup === 'date' && !followupDate) {
-    return { error: 'A follow-up date is required' };
+  if (['date', 'pending', 'completed'].includes(followup) && !followupDate) {
+    return { error: 'A follow-up date is required for this filter' };
   }
 
   return {
@@ -79,6 +83,7 @@ const getLeadFilters = (query) => {
       department,
       followup,
       followupDate,
+      dateField,
       dateFrom,
       dateTo,
       source: query.source,

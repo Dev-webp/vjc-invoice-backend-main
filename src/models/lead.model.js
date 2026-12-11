@@ -138,8 +138,47 @@ if (role !== 'chairman' && role !== 'mis-executive') {
       NOT EXISTS (SELECT 1 FROM lead_notes fn WHERE fn.lead_id = l.id)
       AND NOT EXISTS (SELECT 1 FROM lead_followups fn WHERE fn.lead_id = l.id)
     )`);
+  } else if (filters.followup === 'pending') {
+    let followupDateCondition = '';
+    let reminderDateCondition = '';
+    if (filters.followupDate) {
+      values.push(filters.followupDate);
+      followupDateCondition = ` AND fn.followup_date = $${values.length}::date`;
+      reminderDateCondition = ` AND fn.reminder_date = $${values.length}::date`;
+    }
+    conditions.push(`(
+      EXISTS (
+        SELECT 1 FROM lead_followups fn
+        WHERE fn.lead_id = l.id AND COALESCE(fn.done, false) = false${followupDateCondition}
+      )
+      OR EXISTS (
+        SELECT 1 FROM lead_notes fn
+        WHERE fn.lead_id = l.id AND fn.add_to_reminder = true
+          AND fn.reminder_date IS NOT NULL AND COALESCE(fn.dismissed, false) = false${reminderDateCondition}
+      )
+    )`);
+  } else if (filters.followup === 'completed') {
+    let followupDateCondition = '';
+    let reminderDateCondition = '';
+    if (filters.followupDate) {
+      values.push(filters.followupDate);
+      followupDateCondition = ` AND fn.followup_date = $${values.length}::date`;
+      reminderDateCondition = ` AND fn.reminder_date = $${values.length}::date`;
+    }
+    conditions.push(`(
+      EXISTS (
+        SELECT 1 FROM lead_followups fn
+        WHERE fn.lead_id = l.id AND fn.done = true
+          ${followupDateCondition}
+      )
+      OR EXISTS (
+        SELECT 1 FROM lead_notes fn
+        WHERE fn.lead_id = l.id AND fn.add_to_reminder = true
+          AND fn.reminder_date IS NOT NULL AND fn.dismissed = true${reminderDateCondition}
+      )
+    )`);
   }
-  if (filters.followupDate) {
+  if (filters.followupDate && !['pending', 'completed'].includes(filters.followup)) {
     values.push(filters.followupDate);
     conditions.push(`(
       EXISTS (
@@ -169,15 +208,39 @@ if (role !== 'chairman' && role !== 'mis-executive') {
   }
   if (filters.dateFrom && filters.dateTo) {
     values.push(filters.dateFrom, filters.dateTo);
-    conditions.push(`l.created_at::date BETWEEN $${values.length - 1} AND $${values.length}`);
+    const dateColumn = filters.dateField === 'assigned' ? 'l.assigned_at' : 'l.created_at';
+    conditions.push(`${dateColumn}::date BETWEEN $${values.length - 1} AND $${values.length}`);
   }
 
   const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
+  const latestFeedbackColumn = `(
+            SELECT activity.remark
+            FROM (
+              SELECT n.remark, n.created_at, n.id, 0 AS source_priority
+              FROM lead_notes n
+              WHERE n.lead_id = l.id
+              UNION ALL
+              SELECT concat_ws(
+                ' — ',
+                'Follow-up ' || to_char(f.followup_date, 'YYYY-MM-DD') || ' ' || to_char(f.followup_time, 'HH24:MI'),
+                NULLIF(f.remark, ''),
+                CASE WHEN COALESCE(f.completion_remark, '') LIKE 'Superseded by follow-up scheduled for %'
+                  THEN 'Rescheduled'
+                  WHEN f.done
+                  THEN 'Completed' || CASE WHEN NULLIF(f.completion_remark, '') IS NOT NULL
+                    THEN ': ' || f.completion_remark ELSE '' END
+                  ELSE 'Pending' END
+              ), f.created_at, f.id, 1
+              FROM lead_followups f
+              WHERE f.lead_id = l.id
+            ) activity
+            ORDER BY activity.created_at DESC, activity.id DESC, activity.source_priority DESC
+            LIMIT 1
+          ) AS latest_feedback`;
+
   const historyColumns = includeHistory
     ? `,
-            (SELECT n.remark FROM lead_notes n WHERE n.lead_id = l.id
-             ORDER BY n.created_at DESC, n.id DESC LIMIT 1) AS latest_feedback,
             (SELECT string_agg(
                to_char(n.created_at, 'YYYY-MM-DD HH24:MI') || ' — ' ||
                COALESCE(u.name, 'Unknown') || ': ' || n.remark,
@@ -218,8 +281,7 @@ if (role !== 'chairman' && role !== 'mis-executive') {
             (SELECT to_char(f.followup_date, 'YYYY-MM-DD') FROM lead_followups f
              WHERE f.lead_id = l.id AND COALESCE(f.done, false) = false
              ORDER BY f.followup_date, f.followup_time LIMIT 1) AS next_followup_date,
-            (SELECT n.remark FROM lead_notes n WHERE n.lead_id = l.id
-             ORDER BY n.created_at DESC, n.id DESC LIMIT 1) AS latest_feedback
+            ${latestFeedbackColumn}
             ${historyColumns},
             cb.name AS created_by_name,
             ab.name AS assigned_by_name,
@@ -239,8 +301,7 @@ if (role !== 'chairman' && role !== 'mis-executive') {
             (SELECT to_char(f.followup_date, 'YYYY-MM-DD') FROM lead_followups f
              WHERE f.lead_id = l.id AND COALESCE(f.done, false) = false
              ORDER BY f.followup_date, f.followup_time LIMIT 1) AS next_followup_date,
-            (SELECT n.remark FROM lead_notes n WHERE n.lead_id = l.id
-             ORDER BY n.created_at DESC, n.id DESC LIMIT 1) AS latest_feedback
+            ${latestFeedbackColumn}
             ${historyColumns},
             cb.name AS created_by_name,
             ab.name AS assigned_by_name,

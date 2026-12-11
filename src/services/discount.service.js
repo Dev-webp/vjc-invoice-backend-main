@@ -381,7 +381,12 @@ const sendLogged = async ({ requestId, to, kind, attempts = 0, subject, html }) 
 
 const notifyDirectors = async (request) => {
   const testRecipient = String(process.env.DISCOUNT_APPROVAL_TEST_EMAIL || '').trim();
-  const to = testRecipient ? [testRecipient] : await repo.getChairmanEmails();
+  const approvalRecipient = String(process.env.DISCOUNT_APPROVAL_EMAIL || '').trim();
+  const to = testRecipient
+    ? [testRecipient]
+    : approvalRecipient
+      ? [approvalRecipient]
+      : await repo.getChairmanEmails();
   if (to.length === 0) {
     await repo.logNotification({ requestId: request.id, recipient: null, kind: 'discount_requested_directors', status: 'Held', lastError: 'no chairman email' });
     return;

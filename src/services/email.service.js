@@ -2,37 +2,48 @@ const transporter = require('../config/email');
 const pool = require('../config/db');
 const { taxBreakdown, visibleLines } = require('../utils/invoiceTax');
 
-// All chairman accounts get the approval request. CHAIRMAN_EMAIL is kept as a fallback.
-const getChairmanEmails = async () => {
-  const emails = new Set();
-  try {
-    const r = await pool.query(
-      `SELECT email FROM users WHERE role = 'chairman' AND email IS NOT NULL AND email <> ''`
-    );
-    r.rows.forEach((row) => emails.add(row.email.trim().toLowerCase()));
-  } catch (err) {
-    console.error('Could not load chairman emails:', err.message);
-  }
-  // CHAIRMAN_EMAIL may hold several addresses separated by commas
-  (process.env.CHAIRMAN_EMAIL || '')
-    .split(',')
-    .map((e) => e.trim().toLowerCase())
-    .filter(Boolean)
-    .forEach((e) => emails.add(e));
-  return [...emails];
-};
+const configuredInvoiceApiBaseUrl = String(process.env.INVOICE_API_PUBLIC_URL || '').trim();
+const productionInvoiceAppUrl = String(
+  process.env.INVOICE_APP_PUBLIC_URL || 'https://invoice.vjcoverseas.com'
+).trim().replace(/\/+$/, '');
+const isProductionDeployment = process.env.NODE_ENV === 'production'
+  || process.env.VERCEL_ENV === 'production'
+  || (process.env.VERCEL === '1' && !process.env.VERCEL_ENV);
+const invoiceApiBaseUrl = (
+  configuredInvoiceApiBaseUrl ||
+  (isProductionDeployment ? `${productionInvoiceAppUrl}/api` : '')
+).replace(/\/+$/, '');
+
+const getInvoiceApprovalRecipient = () => (
+  String(process.env.INVOICE_APPROVAL_EMAIL || 'srikanthjangeti29@gmail.com').trim().toLowerCase()
+);
 
 const emailService = {
 
   sendChairmanApprovalMail: async (invoice) => {
-   const approveUrl =
-      `https://vjc-invoice-backend-main.vercel.app/api/invoices/approve/${invoice.chairman_token}`;
-
-    const rejectUrl =
-      `https://vjc-invoice-backend-main.vercel.app/api/invoices/reject/${invoice.chairman_token}`;
-
-    const previewPdfUrl =
-      `https://vjc-invoice-backend-main.vercel.app/api/invoices/preview-pdf/${invoice.chairman_token}`;
+    const approvalActionsHtml = invoiceApiBaseUrl && invoice.chairman_token ? `
+<div class="vjc-btn-wrap" style="margin-top:20px;text-align:center;">
+  <a href="${invoiceApiBaseUrl}/invoices/preview-pdf/${invoice.chairman_token}" target="_blank" style="display:inline-block;background:#1976d2;color:#fff;
+    padding:12px 0;text-decoration:none;border-radius:6px;font-size:15px;
+    font-weight:700;width:92%;max-width:380px;margin:6px;">
+    📄 VIEW FULL INVOICE PDF
+  </a>
+</div>
+<div style="margin-top:10px;text-align:center;">
+  <a href="${invoiceApiBaseUrl}/invoices/approve/${invoice.chairman_token}" style="display:inline-block;background:#2e7d32;color:#fff;
+    padding:14px 0;text-decoration:none;border-radius:6px;font-size:16px;
+    font-weight:700;width:45%;max-width:180px;margin:6px;">
+    ✅ APPROVE
+  </a>
+  <a href="${invoiceApiBaseUrl}/invoices/reject/${invoice.chairman_token}" style="display:inline-block;background:#d32f2f;color:#fff;
+    padding:14px 0;text-decoration:none;border-radius:6px;font-size:16px;
+    font-weight:700;width:45%;max-width:180px;margin:6px;">
+    ❌ REJECT
+  </a>
+</div>` : `
+<div style="margin-top:20px;text-align:center;color:#555;">
+  The invoice PDF is attached. Please approve or reject this invoice in the invoice portal.
+</div>`;
 
     const html = `
 <style>
@@ -184,25 +195,7 @@ border-radius:8px;
 
 </div>
 ` : ''}
-<div class="vjc-btn-wrap" style="margin-top:20px;text-align:center;">
-  <a href="${previewPdfUrl}" target="_blank" style="display:inline-block;background:#1976d2;color:#fff;
-    padding:12px 0;text-decoration:none;border-radius:6px;font-size:15px;
-    font-weight:700;width:92%;max-width:380px;margin:6px;">
-    📄 VIEW FULL INVOICE PDF
-  </a>
-</div>
-<div style="margin-top:10px;text-align:center;">
-  <a href="${approveUrl}" style="display:inline-block;background:#2e7d32;color:#fff;
-    padding:14px 0;text-decoration:none;border-radius:6px;font-size:16px;
-    font-weight:700;width:45%;max-width:180px;margin:6px;">
-    ✅ APPROVE
-  </a>
-  <a href="${rejectUrl}" style="display:inline-block;background:#d32f2f;color:#fff;
-    padding:14px 0;text-decoration:none;border-radius:6px;font-size:16px;
-    font-weight:700;width:45%;max-width:180px;margin:6px;">
-    ❌ REJECT
-  </a>
-</div>
+${approvalActionsHtml}
 
           </div>
 
@@ -229,19 +222,24 @@ Regards,
 </div>
     `;
 
-    const chairmanEmails = await getChairmanEmails();
-    if (chairmanEmails.length === 0) {
-      console.error('No chairman email configured; approval mail not sent for', invoice.invoice_number);
+    const approvalRecipient = getInvoiceApprovalRecipient();
+    if (!approvalRecipient) {
+      console.error('No invoice approval recipient configured; approval mail not sent for', invoice.invoice_number);
       return;
     }
 
     await transporter.sendMail({
       from: `"VJC Invoice" <${process.env.EMAIL_USER}>`,
-      to: chairmanEmails.join(','),
+      to: approvalRecipient,
           subject: invoice.is_discount_only
        ? `Discount Approval From ${invoice.sales_consultant || 'Consultant'} - ${invoice.invoice_number}`
        : `Invoice Approval Required - ${invoice.invoice_number}`,
       html,
+          attachments: invoice.approvalPdfBuffer ? [{
+            filename: `${invoice.invoice_number}.pdf`,
+            content: Buffer.from(invoice.approvalPdfBuffer),
+            contentType: 'application/pdf',
+          }] : [],
     });
     console.log('✅ Chairman mail sent!');
   },
@@ -389,7 +387,7 @@ ${invoice.customer_gstin ? `<tr><td class="vjc-label" style="font-weight:700;pad
     ${(() => {
       let items = [];
       try { items = typeof invoice.items === 'string' ? JSON.parse(invoice.items) : (invoice.items || []); } catch (e) { items = []; }
-      if (!items.length || items.length < 2) return ''; // single service → unchanged, no extra table
+      if (!items.length || (items.length < 2 && !items.some((item) => item?.applicant_type))) return '';
 
       const taxableItems = items.filter((it) => it.taxable !== false);       // old items (no `taxable` field) → treated as taxable, unchanged
       const passThroughItems = items.filter((it) => it.taxable === false);
@@ -397,22 +395,33 @@ ${invoice.customer_gstin ? `<tr><td class="vjc-label" style="font-weight:700;pad
       const renderRows = (arr) => arr.map((it, i) => `
         <tr style="${i % 2 === 0 ? 'background:#f8f9fa;' : ''}">
           <td style="padding:5px 10px;">${it.description || '-'}</td>
-          <td style="padding:5px 10px;text-align:right;">₹${Number(it.amount || 0).toLocaleString('en-IN')}</td>
+          <td style="padding:5px 10px;">${it.applicant_type || '-'}</td>
+          <td style="padding:5px 10px;text-align:right;">${it.quantity || '-'}</td>
+          <td style="padding:5px 10px;text-align:right;">${it.unit_price == null ? '-' : `₹${Number(it.unit_price).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`}</td>
+          <td style="padding:5px 10px;text-align:right;">₹${Number(it.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
         </tr>`).join('');
+      const renderTable = (rows) => `
+        <tr style="background:#edf3f8;font-weight:700;">
+          <td style="padding:6px 10px;">Service</td>
+          <td style="padding:6px 10px;">Applicant Type</td>
+          <td style="padding:6px 10px;text-align:right;">Qty</td>
+          <td style="padding:6px 10px;text-align:right;">Unit Fee</td>
+          <td style="padding:6px 10px;text-align:right;">Amount</td>
+        </tr>${renderRows(rows)}`;
 
       return `
     ${taxableItems.length > 0 ? `
     <div style="padding:16px 28px 0 28px;">
       <div style="font-size:13px;font-weight:700;color:#222;margin-bottom:6px;">Professional / Service Charges</div>
       <table style="width:100%;border-collapse:collapse;font-size:12px;color:#333;">
-        ${renderRows(taxableItems)}
+        ${renderTable(taxableItems)}
       </table>
     </div>` : ''}
     ${passThroughItems.length > 0 ? `
     <div style="padding:16px 28px 0 28px;">
       <div style="font-size:13px;font-weight:700;color:#222;margin-bottom:6px;">Reimbursement of Expenses (At Actuals)</div>
       <table style="width:100%;border-collapse:collapse;font-size:12px;color:#333;">
-        ${renderRows(passThroughItems)}
+        ${renderTable(passThroughItems)}
       </table>
     </div>` : ''}`;
     })()}
@@ -689,7 +698,7 @@ ${invoice.customer_gstin ? `<tr><td class="vjc-label" style="font-weight:700;pad
     ${(() => {
       let items = [];
       try { items = typeof invoice.items === 'string' ? JSON.parse(invoice.items) : (invoice.items || []); } catch (e) { items = []; }
-      if (!items.length || items.length < 2) return '';
+      if (!items.length || (items.length < 2 && !items.some((item) => item?.applicant_type))) return '';
 
       // Zero-value lines are not printed (spec section 04).
       const { taxable: taxableItems, passThrough: passThroughItems } = visibleLines(items);
@@ -697,22 +706,33 @@ ${invoice.customer_gstin ? `<tr><td class="vjc-label" style="font-weight:700;pad
       const renderRows = (arr) => arr.map((it, i) => `
         <tr style="${i % 2 === 0 ? 'background:#f8f9fa;' : ''}">
           <td style="padding:5px 10px;">${it.description || '-'}</td>
-          <td style="padding:5px 10px;text-align:right;">₹${Number(it.amount || 0).toLocaleString('en-IN')}</td>
+          <td style="padding:5px 10px;">${it.applicant_type || '-'}</td>
+          <td style="padding:5px 10px;text-align:right;">${it.quantity || '-'}</td>
+          <td style="padding:5px 10px;text-align:right;">${it.unit_price == null ? '-' : `₹${Number(it.unit_price).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`}</td>
+          <td style="padding:5px 10px;text-align:right;">₹${Number(it.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
         </tr>`).join('');
+      const renderTable = (rows) => `
+        <tr style="background:#edf3f8;font-weight:700;">
+          <td style="padding:6px 10px;">Service</td>
+          <td style="padding:6px 10px;">Applicant Type</td>
+          <td style="padding:6px 10px;text-align:right;">Qty</td>
+          <td style="padding:6px 10px;text-align:right;">Unit Fee</td>
+          <td style="padding:6px 10px;text-align:right;">Amount</td>
+        </tr>${renderRows(rows)}`;
 
       return `
     ${taxableItems.length > 0 ? `
     <div style="padding:16px 28px 0 28px;">
       <div style="font-size:13px;font-weight:700;color:#222;margin-bottom:6px;">Professional / Service Charges</div>
       <table style="width:100%;border-collapse:collapse;font-size:12px;color:#333;">
-        ${renderRows(taxableItems)}
+        ${renderTable(taxableItems)}
       </table>
     </div>` : ''}
     ${passThroughItems.length > 0 ? `
     <div style="padding:16px 28px 0 28px;">
       <div style="font-size:13px;font-weight:700;color:#222;margin-bottom:6px;">Reimbursement of Expenses (At Actuals)</div>
       <table style="width:100%;border-collapse:collapse;font-size:12px;color:#333;">
-        ${renderRows(passThroughItems)}
+        ${renderTable(passThroughItems)}
       </table>
     </div>` : ''}`;
     })()}

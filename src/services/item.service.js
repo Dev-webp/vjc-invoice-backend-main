@@ -29,24 +29,31 @@ const itemService = {
   },
 
   createItem: async (data, actorId) => {
-    const errors = validateItemInput(data);
+    const normalized = {
+      ...data,
+      price_mode: data.price_mode || 'exclusive',
+      gst_rate_bp: data.gst_rate_bp ?? (data.gst === undefined || data.gst === null
+        ? null
+        : Math.round(Number(data.gst) * 100)),
+    };
+    const errors = validateItemInput(normalized);
     if (errors.length) throw new Error(errors.join('; '));
 
     const item_id = await generateItemId();
-    const item = await itemRepository.create({ ...data, item_id, created_by: actorId });
+    const item = await itemRepository.create({ ...normalized, item_id, created_by: actorId });
 
     await itemRepository.insertVersion(item.id, {
       version: 1,
-      price: data.price,
-      price_mode: data.price_mode,
-      gst_rate_bp: data.gst_rate_bp,
-      sac: data.sac,
-      effective_from: data.effective_from,
+      price: normalized.price,
+      price_mode: normalized.price_mode,
+      gst_rate_bp: normalized.gst_rate_bp,
+      sac: normalized.sac,
+      effective_from: normalized.effective_from,
       changed_by: actorId,
     });
     await itemRepository.audit({
       entity: 'item', entityId: item.id, action: 'create', actorId,
-      details: { item_id, price: data.price, price_mode: data.price_mode, gst_rate_bp: data.gst_rate_bp },
+      details: { item_id, price: normalized.price, price_mode: normalized.price_mode, gst_rate_bp: normalized.gst_rate_bp },
     });
     return item;
   },

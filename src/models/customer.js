@@ -3,11 +3,10 @@ const pool = require('../config/db');
 // Auto-generate customer ID like CUS001, CUS002...
 const generateCustomerId = async () => {
   const result = await pool.query(
-    'SELECT customer_id FROM customers ORDER BY id DESC LIMIT 1'
+    `SELECT COALESCE(MAX(SUBSTRING(customer_id FROM '^CUS([0-9]+)$')::BIGINT), 0) + 1 AS next_number
+     FROM customers
+     WHERE customer_id ~ '^CUS[0-9]+$'`
   );
-  if (result.rows.length === 0) return 'CUS001';
-  const lastId = result.rows[0].customer_id;
-  const num = parseInt(lastId.replace('CUS', '')) + 1;
-  return 'CUS' + String(num).padStart(3, '0');
+  return `CUS${String(result.rows[0].next_number).padStart(3, '0')}`;
 };
 module.exports = { generateCustomerId };

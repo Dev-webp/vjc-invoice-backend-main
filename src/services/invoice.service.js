@@ -1,8 +1,8 @@
 const invoiceRepository = require('../repositories/invoice.repository');
 const { generateInvoiceNumber, generateToken } = require('../models/invoice');
 const emailService = require('./email.service');
-const { priceExclusive, toPaise, PRICE_MODES } = require('../utils/pricing');
-const { checkApprovalForInvoice } = require('../utils/discountRules');
+const { priceExclusive, priceInclusive, toPaise, PRICE_MODES } = require('../utils/pricing');
+const { checkApprovalForInvoice, canCreateApprovedDiscountInvoice } = require('../utils/discountRules');
 const { customerGateErrors } = require('../utils/customerGate');
 
 const pool = require('../config/db');
@@ -11,25 +11,37 @@ const pool = require('../config/db');
 // The browser's base / GST / total are ignored; the pricing engine computes them
 // from the fee and discount, and the result is stored as a snapshot.
 // "Including Tax" invoices keep their current behaviour until they are moved over.
-const buildExclusiveSnapshot = (data) => {
+const buildExclusiveSnapshot = (data, includeDiscountAddons = false) => {
   const rateBp = Math.round(Number(data.tax_percent || 0) * 100);
   const feePaise = toPaise(data.total_amount || 0);
   const discountPaise = toPaise(data.discount || 0);
 
   const priced = priceExclusive({ feePaise, discountPaise, rateBp });
 
+  const invoiceItems = Array.isArray(data.items) ? data.items : [];
+  const additionalTaxablePaise = includeDiscountAddons
+    ? invoiceItems.slice(1)
+      .filter((item) => item && item.taxable !== false)
+      .reduce((sum, item) => sum + toPaise(item.amount || 0), 0)
+    : 0;
   // Pass-through lines (taxable: false) are added on top of the GST-priced fee.
-  const passThroughPaise = (Array.isArray(data.items) ? data.items : [])
+  const passThroughPaise = invoiceItems
     .filter((it) => it && it.taxable === false)
     .reduce((sum, it) => sum + toPaise(it.amount || 0), 0);
 
-  const grandPaise = priced.payable + passThroughPaise;
+  const basePaise = priced.base + additionalTaxablePaise;
+  const gstPaise = includeDiscountAddons
+    ? Math.round((basePaise * rateBp) / 10000)
+    : priced.gst;
+  const taxablePayablePaise = basePaise + gstPaise;
+  const grandPaise = taxablePayablePaise + passThroughPaise;
   const paidPaise = toPaise(data.paid_amount || 0);
   const balancePaise = Math.max(grandPaise - paidPaise, 0);
 
   return {
-    subtotal: priced.base / 100,
-    tax_amount: priced.gst / 100,
+    ...(includeDiscountAddons ? { total_amount: (feePaise + additionalTaxablePaise) / 100 } : {}),
+    subtotal: basePaise / 100,
+    tax_amount: gstPaise / 100,
     grand_total: grandPaise / 100,
     balance_amount: balancePaise / 100,
     price_snapshot: {
@@ -37,12 +49,135 @@ const buildExclusiveSnapshot = (data) => {
       rate_bp: rateBp,
       fee_paise: feePaise,
       discount_paise: discountPaise,
-      base_paise: priced.base,
-      gst_paise: priced.gst,
-      payable_paise: priced.payable,
+      additional_taxable_paise: additionalTaxablePaise,
+      base_paise: basePaise,
+      gst_paise: gstPaise,
+      payable_paise: taxablePayablePaise,
       pass_through_paise: passThroughPaise,
     },
   };
+};
+
+const buildInclusiveSnapshot = (data, includeDiscountAddons = false) => {
+  const rateBp = Math.round(Number(data.tax_percent || 0) * 100);
+  const feePaise = toPaise(data.total_amount || 0);
+  const discountPaise = toPaise(data.discount || 0);
+  const priced = priceInclusive({ feePaise, discountPaise, rateBp });
+  const invoiceItems = Array.isArray(data.items) ? data.items : [];
+  const additionalTaxablePaise = includeDiscountAddons
+    ? invoiceItems.slice(1)
+      .filter((item) => item && item.taxable !== false)
+      .reduce((sum, item) => sum + toPaise(item.amount || 0), 0)
+    : 0;
+  const additionalPricing = additionalTaxablePaise > 0
+    ? priceInclusive({ feePaise: additionalTaxablePaise, rateBp })
+    : { base: 0, gst: 0 };
+  const passThroughPaise = includeDiscountAddons
+    ? invoiceItems
+    .filter((item) => item && item.taxable === false)
+    .reduce((sum, item) => sum + toPaise(item.amount || 0), 0)
+    : 0;
+  const basePaise = priced.base + additionalPricing.base;
+  const gstPaise = priced.gst + additionalPricing.gst;
+  const taxablePayablePaise = priced.payable + additionalTaxablePaise;
+  const paidPaise = toPaise(data.paid_amount || 0);
+
+  return {
+    ...(includeDiscountAddons ? { total_amount: (feePaise + additionalTaxablePaise) / 100 } : {}),
+    subtotal: basePaise / 100,
+    tax_amount: gstPaise / 100,
+    grand_total: (taxablePayablePaise + passThroughPaise) / 100,
+    balance_amount: Math.max(taxablePayablePaise + passThroughPaise - paidPaise, 0) / 100,
+    price_snapshot: {
+      price_mode: PRICE_MODES.INCLUSIVE,
+      rate_bp: rateBp,
+      fee_paise: feePaise,
+      discount_paise: discountPaise,
+      additional_taxable_paise: additionalTaxablePaise,
+      base_paise: basePaise,
+      gst_paise: gstPaise,
+      payable_paise: taxablePayablePaise,
+      pass_through_paise: passThroughPaise,
+    },
+  };
+};
+
+const parseArray = (value) => {
+  if (Array.isArray(value)) return value;
+  if (typeof value !== 'string') return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const paxNames = (value) => parseArray(value)
+  .map((traveler) => String(typeof traveler === 'string' ? traveler : traveler?.name || '').trim())
+  .filter(Boolean);
+
+const matchesApprovedDiscountDetails = (request, data) => {
+  const invoiceItems = Array.isArray(data.items) ? data.items : [];
+  const savedServiceLines = parseArray(request.service_lines);
+  const serviceLines = savedServiceLines.length
+    ? savedServiceLines
+    : [{
+      item_id: request.item_id,
+      amount_paise: Number(request.fee_paise),
+      unit_price_paise: Number(request.fee_paise),
+      quantity: 1,
+      applicant_type: 'Main Applicant',
+    }];
+  const additionalServices = parseArray(request.additional_services);
+  const passThroughExpenses = parseArray(request.pass_through_expenses);
+  const expectedItemCount = serviceLines.length + additionalServices.length + passThroughExpenses.length;
+  if (invoiceItems.length !== expectedItemCount) return false;
+
+  const mainItem = invoiceItems[0];
+  if (!mainItem || mainItem.taxable === false
+    || toPaise(mainItem.amount || 0) !== Number(request.fee_paise)) return false;
+
+  const matchesServiceLines = invoiceItems.slice(0, serviceLines.length).every((line, index) => {
+    const expected = serviceLines[index];
+    if (!line || line.taxable === false
+      || toPaise(line.amount || 0) !== Number(expected.amount_paise)
+      || (expected.service_name && String(line.description || '').trim() !== String(expected.service_name).trim())) {
+      return false;
+    }
+
+    const quantity = Number(expected.quantity || 1);
+    const unitPricePaise = Number(expected.unit_price_paise);
+    const hasMetadata = line.item_id != null || line.quantity != null
+      || line.unit_price != null || line.applicant_type != null;
+    if (savedServiceLines.length > 1 && !hasMetadata) return false;
+    if (line.item_id != null && Number(line.item_id) !== Number(expected.item_id)) return false;
+    if (line.quantity != null && Number(line.quantity) !== quantity) return false;
+    if (line.applicant_type != null
+      && String(line.applicant_type) !== String(expected.applicant_type || 'Main Applicant')) return false;
+    if (line.unit_price != null && toPaise(line.unit_price) !== unitPricePaise) return false;
+    return true;
+  });
+  if (!matchesServiceLines) return false;
+
+  const matchesLines = (actualLines, expectedLines, taxable) => actualLines.every((line, index) => {
+    const expected = expectedLines[index];
+    return line
+      && String(line.description || '').trim() === String(expected.description || '').trim()
+      && toPaise(line.amount || 0) === Number(expected.amount_paise)
+      && (taxable ? line.taxable !== false : line.taxable === false);
+  });
+  const additionalStart = serviceLines.length;
+  const passThroughStart = additionalStart + additionalServices.length;
+  return matchesLines(
+    invoiceItems.slice(additionalStart, passThroughStart),
+    additionalServices,
+    true
+  ) && matchesLines(
+    invoiceItems.slice(passThroughStart),
+    passThroughExpenses,
+    false
+  ) && JSON.stringify(paxNames(data.pax)) === JSON.stringify(paxNames(request.pax));
 };
 
 const invoiceService = {
@@ -53,7 +188,7 @@ const invoiceService = {
   return { invoices, stats };
 },
 
-  createInvoice: async (data) => {
+  createInvoice: async (data, actor) => {
     // Customer first: an invoice needs a saved customer (and the lead's customer, when from a lead).
     const custRow = data.customer_id
       ? (await pool.query('SELECT id, lead_id FROM customers WHERE id = $1', [data.customer_id])).rows[0]
@@ -65,15 +200,25 @@ const invoiceService = {
     const chairman_token = generateToken();
 
     // Never accept a snapshot from the request body; only the server sets it.
+    const isDiscountInvoice = Boolean(data.discount_request_id);
     let pricing = { price_snapshot: null };
     if (data.invoice_type === 'Excluding Tax') {
-      pricing = buildExclusiveSnapshot(data); // throws on a bad fee/discount → 400
+      pricing = buildExclusiveSnapshot(data, isDiscountInvoice);
+    } else if (data.invoice_type === 'Including Tax') {
+      pricing = buildInclusiveSnapshot(data, isDiscountInvoice);
     }
 
     // Step 4 — an invoice that uses an approved discount must match that approval exactly.
     let discountRequestId = null;
     if (data.discount_request_id) {
       const { rows } = await pool.query('SELECT * FROM discount_requests WHERE id = $1', [data.discount_request_id]);
+      if (!rows[0]) throw new Error('Discount approval not found');
+      if (!canCreateApprovedDiscountInvoice(rows[0], actor)) {
+        throw new Error('Only the requesting consultant or a chairman can create an invoice for this discount');
+      }
+      if (!matchesApprovedDiscountDetails(rows[0], data)) {
+        throw new Error('Invoice travelers and add-on lines must match the approved discount request');
+      }
       const errors = checkApprovalForInvoice({
         request: rows[0],
         now: new Date(),
@@ -116,7 +261,12 @@ const invoiceService = {
       console.log('⚠️ Could not fetch sales consultant name for mail:', err.message);
     }
 
-    await emailService.sendChairmanApprovalMail({ ...invoice, sales_consultant: salesConsultantName });
+    const { pdfBuffer: approvalPdfBuffer } = await invoiceService.getInvoicePdfBuffer(invoice.id);
+    await emailService.sendChairmanApprovalMail({
+      ...invoice,
+      sales_consultant: salesConsultantName,
+      approvalPdfBuffer,
+    });
     return invoice;
   },
 

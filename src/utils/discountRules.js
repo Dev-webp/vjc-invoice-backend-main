@@ -92,12 +92,14 @@ const checkApprovalForInvoice = ({ request, now = new Date(), leadId, feePaise, 
   if (invoiceMode !== request.price_mode) {
     errors.push('Invoice tax type differs from the approved pricing mode');
   }
-  if (request.price_mode === 'inclusive') {
-    errors.push('Approved discounts on inclusive-priced services are not supported yet');
-  }
-
   return errors;
 };
+
+const canCreateApprovedDiscountInvoice = (request, actor) => (
+  actor?.role === 'chairman'
+  || (actor?.id != null && request?.requested_by != null
+    && Number(actor.id) === Number(request.requested_by))
+);
 
 module.exports = {
   VALIDITY_HOURS,
@@ -106,5 +108,6 @@ module.exports = {
   computeExpiry,
   isApprovalUsable,
   checkApprovalForInvoice,
+  canCreateApprovedDiscountInvoice,
   formatIST,
 };

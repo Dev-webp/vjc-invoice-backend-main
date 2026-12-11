@@ -1,5 +1,34 @@
+const fs = require("fs");
+const path = require("path");
 const chromium = require("@sparticuz/chromium");
 const puppeteer = require("puppeteer-core");
+
+const getBrowserOptions = async () => {
+  if (process.platform !== "win32") {
+    return {
+      args: chromium.args,
+      executablePath: await chromium.executablePath(),
+    };
+  }
+
+  const programFiles = process.env.ProgramFiles || "C:\\Program Files";
+  const programFilesX86 = process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)";
+  const candidates = [
+    process.env.PUPPETEER_EXECUTABLE_PATH,
+    process.env.CHROME_PATH,
+    path.join(programFiles, "Google", "Chrome", "Application", "chrome.exe"),
+    path.join(programFilesX86, "Google", "Chrome", "Application", "chrome.exe"),
+    path.join(programFiles, "Microsoft", "Edge", "Application", "msedge.exe"),
+    path.join(programFilesX86, "Microsoft", "Edge", "Application", "msedge.exe"),
+  ].filter(Boolean);
+  const executablePath = candidates.find((candidate) => fs.existsSync(candidate));
+
+  if (!executablePath) {
+    throw new Error("Chrome or Edge is required for local PDF generation. Set PUPPETEER_EXECUTABLE_PATH.");
+  }
+
+  return { args: [], executablePath };
+};
 
 const pdfService = {
   generatePdfFromHtml: async (html) => {
@@ -7,14 +36,12 @@ const pdfService = {
       console.log("========== PDF DEBUG START ==========");
       console.log("Node Version:", process.version);
 
-      const executablePath = await chromium.executablePath();
-
-      console.log("Executable Path:", executablePath);
-      console.log("Chromium Args:", chromium.args);
+      const browserOptions = await getBrowserOptions();
+      console.log("Executable Path:", browserOptions.executablePath);
+      console.log("Chromium Args:", browserOptions.args);
 
       const browser = await puppeteer.launch({
-        args: chromium.args,
-        executablePath,
+        ...browserOptions,
         headless: true,
       });
 

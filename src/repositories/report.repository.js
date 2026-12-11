@@ -336,6 +336,175 @@ const agentPerformanceReport = async ({ role, userId, year, month, day } = {}) =
   }));
 };
 
+const discountAnalytics = async ({ year } = {}) => {
+  const parsedYear = Number.parseInt(year, 10);
+  const reportYear = Number.isInteger(parsedYear) && parsedYear >= 2000 && parsedYear <= 2100
+    ? parsedYear
+    : new Date().getFullYear();
+
+  const discountFacts = `
+    WITH discount_facts AS (
+      SELECT
+        dr.id,
+        dr.status,
+        dr.approved_paise,
+        dr.created_at,
+        dr.decided_at,
+        dr.expires_at,
+        COALESCE(u.name, 'Unassigned') AS consultant,
+        i.id AS invoice_id,
+        i.status AS invoice_status,
+        i.grand_total,
+        i.total_amount,
+        i.paid_amount,
+        i.balance_amount,
+        i.created_at AS invoice_created_at,
+        CASE
+          WHEN i.id IS NOT NULL
+            AND COALESCE(i.status, '') <> 'Rejected'
+            AND COALESCE(
+              i.balance_amount,
+              GREATEST(COALESCE(i.grand_total, i.total_amount, 0) - COALESCE(i.paid_amount, 0), 0)
+            ) <= 0
+            AND COALESCE(i.grand_total, i.total_amount, 0) > 0
+          THEN TRUE ELSE FALSE
+        END AS is_paid,
+        CASE
+          WHEN i.id IS NULL AND (dr.status = 'Expired' OR dr.expires_at <= NOW())
+          THEN TRUE ELSE FALSE
+        END AS is_expired
+      FROM discount_requests dr
+      LEFT JOIN invoices i ON i.discount_request_id = dr.id
+      LEFT JOIN users u ON u.id = dr.requested_by
+    ),
+    classified AS (
+      SELECT
+        *,
+        (invoice_id IS NOT NULL AND NOT is_paid) AS is_failed
+      FROM discount_facts
+    )
+  `;
+
+  const [summaryResult, consultantResult, monthlyResult] = await Promise.all([
+    pool.query(`
+      ${discountFacts}
+      SELECT
+        COUNT(*) AS total_requests,
+        COUNT(*) FILTER (WHERE approved_paise IS NOT NULL) AS approved,
+        COUNT(*) FILTER (WHERE status = 'Rejected') AS rejected,
+        COUNT(*) FILTER (WHERE status = 'Pending') AS pending,
+        COUNT(*) FILTER (WHERE is_paid) AS utilized,
+        COUNT(*) FILTER (WHERE is_failed) AS failed,
+        COUNT(*) FILTER (WHERE is_expired) AS expired,
+        COALESCE(SUM(approved_paise), 0) / 100.0 AS total_approved_discounts,
+        COALESCE(SUM(approved_paise) FILTER (WHERE is_paid), 0) / 100.0 AS utilized_discounts,
+        COALESCE(SUM(COALESCE(grand_total, total_amount, 0)) FILTER (WHERE is_paid), 0) AS discounted_sales
+      FROM classified
+    `),
+    pool.query(`
+      ${discountFacts}
+      SELECT
+        consultant,
+        COUNT(*) AS requests,
+        COUNT(*) FILTER (WHERE approved_paise IS NOT NULL) AS approved,
+        COUNT(*) FILTER (WHERE is_paid) AS utilized,
+        COUNT(*) FILTER (WHERE is_failed) AS failed,
+        COUNT(*) FILTER (WHERE is_expired) AS expired,
+        CASE
+          WHEN COUNT(*) FILTER (WHERE approved_paise IS NOT NULL) = 0 THEN 0
+          ELSE ROUND(
+            100.0 * COUNT(*) FILTER (WHERE is_paid)
+            / COUNT(*) FILTER (WHERE approved_paise IS NOT NULL),
+            1
+          )
+        END AS conversion_rate
+      FROM classified
+      GROUP BY consultant
+      ORDER BY requests DESC, consultant ASC
+    `),
+    pool.query(`
+      ${discountFacts},
+      months AS (
+        SELECT generate_series(
+          make_date($1, 1, 1),
+          make_date($1, 12, 1),
+          INTERVAL '1 month'
+        )::date AS month
+      ),
+      approvals AS (
+        SELECT
+          DATE_TRUNC('month', COALESCE(decided_at, created_at))::date AS month,
+          COUNT(*) AS count
+        FROM classified
+        WHERE approved_paise IS NOT NULL
+          AND COALESCE(decided_at, created_at) >= make_date($1, 1, 1)
+          AND COALESCE(decided_at, created_at) < make_date($1 + 1, 1, 1)
+        GROUP BY 1
+      ),
+      conversions AS (
+        SELECT
+          DATE_TRUNC('month', COALESCE(
+            (
+              SELECT MAX(pe.verified_at)
+              FROM payment_entries pe
+              WHERE pe.invoice_id = classified.invoice_id
+                AND pe.verification_status = 'Verified'
+            ),
+            invoice_created_at,
+            decided_at
+          ))::date AS month,
+          COUNT(*) AS count
+        FROM classified
+        WHERE is_paid
+        GROUP BY 1
+      )
+      SELECT
+        TO_CHAR(months.month, 'Mon') AS month,
+        COALESCE(approvals.count, 0) AS approved,
+        COALESCE(conversions.count, 0) AS utilized
+      FROM months
+      LEFT JOIN approvals USING (month)
+      LEFT JOIN conversions USING (month)
+      ORDER BY months.month
+    `, [reportYear]),
+  ]);
+
+  const summary = summaryResult.rows[0];
+  const approved = Number(summary.approved);
+  const utilized = Number(summary.utilized);
+
+  return {
+    year: reportYear,
+    summary: {
+      totalRequests: Number(summary.total_requests),
+      approved,
+      rejected: Number(summary.rejected),
+      pending: Number(summary.pending),
+      utilized,
+      failed: Number(summary.failed),
+      expired: Number(summary.expired),
+      totalApprovedDiscounts: Number(summary.total_approved_discounts),
+      utilizedDiscounts: Number(summary.utilized_discounts),
+      discountedSales: Number(summary.discounted_sales),
+      conversionRate: approved > 0 ? Number(((utilized / approved) * 100).toFixed(1)) : 0,
+    },
+    monthly: monthlyResult.rows.map(row => ({
+      month: row.month,
+      approved: Number(row.approved),
+      utilized: Number(row.utilized),
+    })),
+    consultants: consultantResult.rows.map(row => ({
+      consultant: row.consultant,
+      requests: Number(row.requests),
+      approved: Number(row.approved),
+      utilized: Number(row.utilized),
+      failed: Number(row.failed),
+      expired: Number(row.expired),
+      conversionRate: Number(row.conversion_rate),
+    })),
+  };
+};
+
 module.exports = {
   salesByCustomer,
   salesByItem,
@@ -347,4 +516,5 @@ module.exports = {
   salesBySalesPerson,
   leadSourceReport,
   agentPerformanceReport,
+  discountAnalytics,
 };

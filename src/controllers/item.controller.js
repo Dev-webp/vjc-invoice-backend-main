@@ -3,7 +3,7 @@ const { priceCharge, toPaise, formatRupees } = require('../utils/pricing');
 
 const itemController = {
 
-  // GET /api/items/:id/price?discount_percent=10 — server-computed money preview
+  // GET /api/items/:id/price?discount_percent=10 or ?discount_amount=500
   // for the Convert-to-Sale / Discount screens. Fee, mode and GST rate always
   // come from the service master; the client never computes totals.
   getPrice: async (req, res) => {
@@ -16,11 +16,24 @@ const itemController = {
         return res.status(400).json({ success: false, message: 'This service has no GST rate configured' });
       }
       const feePaise = toPaise(item.price);
-      const pct = Number(req.query.discount_percent || 0);
-      if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
-        return res.status(400).json({ success: false, message: 'discount_percent must be between 0 and 100' });
+      let pct = Number(req.query.discount_percent || 0);
+      let discountPaise;
+      if (req.query.discount_amount !== undefined) {
+        const amount = Number(req.query.discount_amount);
+        if (!Number.isFinite(amount) || amount < 0) {
+          return res.status(400).json({ success: false, message: 'discount_amount must be zero or more' });
+        }
+        discountPaise = toPaise(amount);
+        if (discountPaise > feePaise) {
+          return res.status(400).json({ success: false, message: 'discount_amount cannot exceed the service fee' });
+        }
+        pct = feePaise > 0 ? (discountPaise * 10000 / feePaise) / 100 : 0;
+      } else {
+        if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+          return res.status(400).json({ success: false, message: 'discount_percent must be between 0 and 100' });
+        }
+        discountPaise = Math.round((feePaise * pct) / 100);
       }
-      const discountPaise = Math.round((feePaise * pct) / 100);
       const priced = priceCharge({
         mode: item.price_mode,
         feePaise,

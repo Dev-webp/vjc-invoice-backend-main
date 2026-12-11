@@ -1,7 +1,10 @@
 // Run with: node --test test/discountRules.test.js
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { validateDiscountRequest, computeExpiry, isApprovalUsable, formatIST } = require('../src/utils/discountRules');
+const {
+  validateDiscountRequest, computeExpiry, isApprovalUsable, formatIST,
+  canCreateApprovedDiscountInvoice,
+} = require('../src/utils/discountRules');
 
 const good = { lead_id: 5, item_id: 9, requested_discount: 10000, reason: 'Repeat client', validity_hours: 24 };
 
@@ -78,12 +81,24 @@ test('the invoice tax type must match the approved pricing mode', () => {
   assert.ok(checkApprovalForInvoice({ ...invoiceOk, invoiceType: 'Including Tax' }).some((e) => /tax type/.test(e)));
 });
 
-test('inclusive-priced approvals are not accepted yet', () => {
+test('inclusive-priced approvals pass when the invoice pricing mode matches', () => {
   const inc = { ...approved, price_mode: 'inclusive' };
-  const errors = checkApprovalForInvoice({ ...invoiceOk, request: inc, invoiceType: 'Including Tax' });
-  assert.ok(errors.some((e) => /not supported yet/.test(e)));
+  assert.deepEqual(
+    checkApprovalForInvoice({ ...invoiceOk, request: inc, invoiceType: 'Including Tax' }),
+    []
+  );
+  assert.ok(
+    checkApprovalForInvoice({ ...invoiceOk, request: inc, invoiceType: 'Excluding Tax' })
+      .some((e) => /tax type/.test(e))
+  );
 });
 
 test('a missing approval is reported', () => {
   assert.deepEqual(checkApprovalForInvoice({ ...invoiceOk, request: null }), ['Discount approval not found']);
+});
+
+test('only the requesting consultant or a chairman can create an approved discount invoice', () => {
+  assert.equal(canCreateApprovedDiscountInvoice({ requested_by: 23 }, { id: 23, role: 'consultant' }), true);
+  assert.equal(canCreateApprovedDiscountInvoice({ requested_by: 23 }, { id: 24, role: 'consultant' }), false);
+  assert.equal(canCreateApprovedDiscountInvoice({ requested_by: 23 }, { id: 2, role: 'chairman' }), true);
 });

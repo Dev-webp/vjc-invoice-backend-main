@@ -143,5 +143,6 @@ module.exports = {
   salesBySalesPerson:     wrap(reportRepo.salesBySalesPerson),
   leadSourceReport:       wrap(reportRepo.leadSourceReport),        // NEW
   agentPerformanceReport: wrap(reportRepo.agentPerformanceReport),  // NEW
+  discountAnalytics:      wrap(reportRepo.discountAnalytics),
   exportCSV,  // CSV Export
 };

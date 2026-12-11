@@ -3,6 +3,7 @@ const { generateLogNo } = require('../models/timetracking');
 const invoiceRepository = require('../repositories/invoice.repository');
 const { generateInvoiceNumber, generateToken } = require('../models/invoice');
 const emailService = require('./email.service');
+const invoiceService = require('./invoice.service');
 const pool = require('../config/db');
 
 const timeTrackingService = {
@@ -86,7 +87,8 @@ const timeTrackingService = {
     await repo.markInvoiced(id, invoice.id);
 
     // Chairman కి approval mail
-    await emailService.sendChairmanApprovalMail(invoice);
+    const { pdfBuffer: approvalPdfBuffer } = await invoiceService.getInvoicePdfBuffer(invoice.id);
+    await emailService.sendChairmanApprovalMail({ ...invoice, approvalPdfBuffer });
 
     return invoice;
   },

@@ -29,7 +29,7 @@ const invoiceController = {
         ...req.body,
         created_by: req.user?.id,        // ← ADD
         screenshot_base64: screenshotUrl,
-      });
+      }, req.user);
       res.status(201).json({ success: true, invoice });
     } catch (err) {
       res.status(400).json({ success: false, message: err.message });

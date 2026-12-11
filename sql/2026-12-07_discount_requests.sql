@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS discount_requests (
   approved_paise          BIGINT,
   decision_reason         TEXT,
   decided_by              INTEGER,
+  decision_channel        TEXT,
   decided_at              TIMESTAMPTZ,
   expires_at              TIMESTAMPTZ,
   customer_email_missing  BOOLEAN NOT NULL DEFAULT FALSE,
@@ -27,7 +28,7 @@ CREATE TABLE IF NOT EXISTS discount_requests (
 CREATE INDEX IF NOT EXISTS discount_requests_status_idx ON discount_requests (status, expires_at);
 
 -- One row per email attempt. Failed rows are retried until they are sent.
-CREATE TABLE IF NOT EXISTS notification_log (
+CREATE TABLE IF NOT EXISTS discount_notification_log (
   id              SERIAL PRIMARY KEY,
   request_id      INTEGER REFERENCES discount_requests(id),
   recipient       TEXT,

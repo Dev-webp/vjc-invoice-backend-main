@@ -40,9 +40,17 @@ return { customers, stats, total, page, totalPages };
 
   if (emailExists) throw new Error('Email already exists');
 
-  // Auto-generate customer_id
-  const customer_id = await generateCustomerId();
-  return await customerRepository.create({ ...data, customer_id });
+  // Retry only collisions on the generated ID; other database errors must surface.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const customer_id = await generateCustomerId();
+    try {
+      return await customerRepository.create({ ...data, customer_id });
+    } catch (err) {
+      if (err.code !== '23505' || err.constraint !== 'customers_customer_id_key' || attempt === 2) {
+        throw err;
+      }
+    }
+  }
 },
 
   updateCustomer: async (id, data) => {

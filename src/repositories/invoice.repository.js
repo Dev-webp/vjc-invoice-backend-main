@@ -82,8 +82,22 @@ const {
   created_by: data.created_by
 });
 
-    const result = await pool.query(
-   `INSERT INTO invoices
+    const values = [
+      invoice_number, customer_id, customer_name, customer_email,
+      JSON.stringify(items), invoice_type, currency, invoice_date, payment_mode, reference_no,
+      subtotal, tax_percent, tax_type, tax_amount, total_amount, discount,
+      grand_total, paid_amount, balance_amount,
+      due_date, service_type, state_by, notes, chairman_token,
+      data.created_by || null,
+      screenshot_base64 || null,
+      original_invoice_id || null,
+      JSON.stringify(pax || []),
+      is_discount_only || false,
+      lead_id || null,
+      price_snapshot ? JSON.stringify(price_snapshot) : null,
+      discount_request_id || null,
+    ];
+    const insertSql = `INSERT INTO invoices
   (invoice_number, customer_id, customer_name, customer_email,
    items, invoice_type, currency, invoice_date, payment_mode, reference_no,
 subtotal, tax_percent, tax_type, tax_amount, total_amount, discount,
@@ -94,24 +108,40 @@ $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,
 $11,$12,$13,$14,$15,$16,$17,$18,
 $19,$20,$21,$22,$23,$24,'Pending',$25,$26,$27,$28,$29,$30,$31,$32
 )
-       RETURNING *`,
-     [
-  invoice_number, customer_id, customer_name, customer_email,
-  JSON.stringify(items), invoice_type, currency, invoice_date, payment_mode, reference_no,
-  subtotal, tax_percent,tax_type,   tax_amount, total_amount, discount,
-  grand_total, paid_amount, balance_amount,
-  due_date, service_type, state_by, notes, chairman_token,
-  data.created_by || null,
-  screenshot_base64 || null,
-  original_invoice_id || null,
-  JSON.stringify(pax || []),   // ✅ NEW
-  is_discount_only || false,
-  lead_id || null,
-  price_snapshot ? JSON.stringify(price_snapshot) : null,
-  discount_request_id || null
-]
-    );
-    return result.rows[0];
+       RETURNING *`;
+
+    if (!discount_request_id) {
+      const result = await pool.query(insertSql, values);
+      return result.rows[0];
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const claimed = await client.query(
+ `UPDATE discount_requests
+  SET used_at = NOW()
+  WHERE id = $1 AND status = 'Approved'
+    AND expires_at > NOW() AND used_at IS NULL
+  RETURNING id`,
+ [discount_request_id]
+      );
+      if (!claimed.rows[0]) {
+ throw new Error('Discount approval is expired or has already been used');
+      }
+      const result = await client.query(insertSql, values);
+      await client.query(
+ 'UPDATE discount_requests SET used_invoice_id = $2 WHERE id = $1',
+ [discount_request_id, result.rows[0].id]
+      );
+      await client.query('COMMIT');
+      return result.rows[0];
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
   },
 
   approve: async (token) => {

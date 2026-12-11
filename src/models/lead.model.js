@@ -221,17 +221,7 @@ if (role !== 'chairman' && role !== 'mis-executive') {
               FROM lead_notes n
               WHERE n.lead_id = l.id
               UNION ALL
-              SELECT concat_ws(
-                ' — ',
-                'Follow-up ' || to_char(f.followup_date, 'YYYY-MM-DD') || ' ' || to_char(f.followup_time, 'HH24:MI'),
-                NULLIF(f.remark, ''),
-                CASE WHEN COALESCE(f.completion_remark, '') LIKE 'Superseded by follow-up scheduled for %'
-                  THEN 'Rescheduled'
-                  WHEN f.done
-                  THEN 'Completed' || CASE WHEN NULLIF(f.completion_remark, '') IS NOT NULL
-                    THEN ': ' || f.completion_remark ELSE '' END
-                  ELSE 'Pending' END
-              ), f.created_at, f.id, 1
+              SELECT f.remark, f.created_at, f.id, 1
               FROM lead_followups f
               WHERE f.lead_id = l.id
             ) activity

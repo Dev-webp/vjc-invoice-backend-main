@@ -1,6 +1,7 @@
 const { getCheckedInHrmsEmails } = require('../utils/hrmsAttendance');
 const departmentModel = require('../models/department.model');
 const leadModel = require('../models/lead.model');
+const { metaAssignmentOpen, canAutoAssign, isMetaLead } = require('../utils/metaAssignWindow');
 const { sendAssignmentWhatsapp } = require('../services/whatsapp.service'); // NEW
 
 // GET /api/departments
@@ -56,6 +57,7 @@ const setOnlineStatus = (isOnline) => async (req, res) => {
         if (!row.department_id) continue;
         let pendingLeads = await leadModel.getPendingLeadsForDepartment(row.department_id);
         for (const lead of pendingLeads) {
+          if (!canAutoAssign(lead)) continue; // Meta leads wait for the start time
           const staffId = await departmentModel.pickNextStaffForDepartment(row.department_id);
           if (!staffId) break; // nobody online in this department anymore
                     await leadModel.autoAssignLead(lead.id, staffId, row.department_id);
@@ -71,6 +73,29 @@ const setOnlineStatus = (isOnline) => async (req, res) => {
     console.error('Set online status error:', err);
     res.status(500).json({ success: false, message: 'Failed to update status' });
   }
+};
+
+// Hands out Meta leads that were held before the start time. Safe to run often.
+const drainWaitingMetaLeads = async () => {
+  if (!metaAssignmentOpen()) return 0;
+  const pool = require('../config/db');
+  const { rows: depts } = await pool.query(
+    `SELECT DISTINCT department_id FROM leads
+     WHERE assigned_to IS NULL AND department_id IS NOT NULL
+       AND LOWER(TRIM(source)) IN ('facebook','instagram')`);
+  let assigned = 0;
+  for (const { department_id } of depts) {
+    const waiting = (await leadModel.getPendingLeadsForDepartment(department_id)).filter(isMetaLead);
+    for (const lead of waiting) {
+      const staffId = await departmentModel.pickNextStaffForDepartment(department_id);
+      if (!staffId) break;
+      await leadModel.autoAssignLead(lead.id, staffId, department_id);
+      await leadModel.logAssignmentHistory(lead.id, staffId, 'auto_round_robin_meta_start');
+      sendAssignmentWhatsapp(lead.id, staffId, 'auto_round_robin_meta_start').catch(() => {});
+      assigned++;
+    }
+  }
+  return assigned;
 };
 
 // GET /api/departments/hrms-sync?secret=YOUR_SECRET   (run every 5 minutes)
@@ -92,6 +117,7 @@ const syncOnlineFromHrms = async (req, res) => {
       if (!row.department_id) continue;
       const pendingLeads = await leadModel.getPendingLeadsForDepartment(row.department_id);
       for (const lead of pendingLeads) {
+        if (!canAutoAssign(lead)) continue;
         const staffId = await departmentModel.pickNextStaffForDepartment(row.department_id);
         if (!staffId) break;
         await leadModel.autoAssignLead(lead.id, staffId, row.department_id);
@@ -99,7 +125,9 @@ const syncOnlineFromHrms = async (req, res) => {
         sendAssignmentWhatsapp(lead.id, staffId, 'auto_round_robin_on_hrms_checkin').catch(() => {});
       }
     }
-    res.json({ success: true, checkedIn: emails.size, rowsChecked: total, online, newlyOnline: newlyOnline.length });
+    // At/after the start time, hand out Meta leads that waited (everyone is already online by then).
+    const metaAssigned = await drainWaitingMetaLeads();
+    res.json({ success: true, checkedIn: emails.size, rowsChecked: total, online, newlyOnline: newlyOnline.length, metaAssigned });
   } catch (err) {
     console.error('HRMS online sync error:', err);
     res.status(500).json({ success: false, message: 'HRMS online sync failed' });

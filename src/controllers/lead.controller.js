@@ -1,3 +1,4 @@
+const { metaAssignmentOpen, canAutoAssign } = require('../utils/metaAssignWindow');
 const leadModel = require('../models/lead.model');
 const axios = require('axios');
 const { sendAssignmentWhatsapp } = require('../services/whatsapp.service'); // NEW
@@ -604,7 +605,8 @@ const classifyPendingLead = async (req, res) => {
     const departmentModel = require('../models/department.model');
     await leadModel.setLeadDepartment(req.params.id, department_id);
 
-        const staffId = await departmentModel.pickNextStaffForDepartment(department_id);
+    const classified = (await require('../config/db').query('SELECT source FROM leads WHERE id = $1', [req.params.id])).rows[0];
+    const staffId = canAutoAssign(classified) ? await departmentModel.pickNextStaffForDepartment(department_id) : null;
     if (staffId) {
       await leadModel.autoAssignLead(req.params.id, staffId, department_id);
       await leadModel.logAssignmentHistory(req.params.id, staffId, 'auto_round_robin_manual_classify');
@@ -790,14 +792,15 @@ try {
   const departmentId = await departmentModel.getDepartmentIdByKeywordMatch(matchText);
 
     if (departmentId) {
-    const staffId = await departmentModel.pickNextStaffForDepartment(departmentId);
+    // Meta leads wait (unassigned) until the start time, then the login/sync drain hands them out.
+    const staffId = metaAssignmentOpen() ? await departmentModel.pickNextStaffForDepartment(departmentId) : null;
        if (staffId) {
       await leadModel.autoAssignLead(newLead.id, staffId, departmentId);
       await leadModel.logAssignmentHistory(newLead.id, staffId, 'auto_round_robin_fb');
 await sendAssignmentWhatsapp(newLead.id, staffId, 'auto_round_robin_fb'); // NEW
     } else {
       await leadModel.setLeadDepartment(newLead.id, departmentId);
-      console.warn(`No online staff available for department ${departmentId} — lead ${newLead.id} pending assignment`);
+      console.warn(`Lead ${newLead.id} waits for assignment (before start time or no online staff) in department ${departmentId}`);
     }
   }
 } catch (assignErr) {

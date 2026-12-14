@@ -114,6 +114,82 @@ router.get('/meta', verifyToken, async (req, res) => {
   }
 });
 
+// ─── POST /api/programs/import — chairman-only bulk import ──────────────────
+// Body: { programs: [ { country, university, name, level, campus?, duration_months?,
+//   intakes?, tuition_fee?, currency?, application_fee?, entry_requirements?,
+//   ielts_score?, ielts_band?, toefl_score?, pte_score?, duolingo_score?, gpa_score?, website? } ] }
+// Upserts in chunks; rows missing required fields are skipped and reported.
+const IMPORT_COLS = [
+  'country', 'university', 'name', 'campus', 'level', 'duration_months', 'intakes',
+  'tuition_fee', 'currency', 'application_fee', 'entry_requirements',
+  'ielts_score', 'ielts_band', 'toefl_score', 'pte_score', 'duolingo_score',
+  'gpa_score', 'website',
+];
+const IMPORT_MAX = 5000;
+
+router.post('/import', verifyToken, chairmanOnly, async (req, res) => {
+  try {
+    const list = Array.isArray(req.body?.programs) ? req.body.programs : null;
+    if (!list) return res.status(400).json({ success: false, message: 'programs array is required' });
+    if (!list.length) return res.status(400).json({ success: false, message: 'programs array is empty' });
+    if (list.length > IMPORT_MAX) return res.status(400).json({ success: false, message: `Max ${IMPORT_MAX} rows per request` });
+
+    const rows = [];
+    const errors = [];
+    list.forEach((b, i) => {
+      const bad = ['country', 'university', 'name', 'level'].filter((f) => !String(b?.[f] || '').trim());
+      if (bad.length) { errors.push({ index: i, message: `Missing: ${bad.join(', ')}` }); return; }
+      if (!LEVELS.includes(b.level)) { errors.push({ index: i, message: `Invalid level: ${b.level}` }); return; }
+      rows.push({
+        country: String(b.country).trim(),
+        university: String(b.university).trim(),
+        name: String(b.name).trim(),
+        campus: b.campus ? String(b.campus).trim() : null,
+        level: b.level,
+        duration_months: num(b.duration_months),
+        intakes: Array.isArray(b.intakes) ? b.intakes.filter((m) => MONTHS.includes(m)) : null,
+        tuition_fee: num(b.tuition_fee),
+        currency: b.currency || null,
+        application_fee: num(b.application_fee),
+        entry_requirements: b.entry_requirements || null,
+        ielts_score: num(b.ielts_score),
+        ielts_band: num(b.ielts_band),
+        toefl_score: num(b.toefl_score),
+        pte_score: num(b.pte_score),
+        duolingo_score: num(b.duolingo_score),
+        gpa_score: num(b.gpa_score),
+        website: b.website || null,
+      });
+    });
+
+    const updateCols = IMPORT_COLS.filter((c) => c !== 'is_active');
+    const setClause = updateCols.map((c) => `${c} = EXCLUDED.${c}`).join(', ');
+    let processed = 0;
+    for (let i = 0; i < rows.length; i += 200) {
+      const chunk = rows.slice(i, i + 200);
+      const values = [];
+      const params = [];
+      chunk.forEach((row, idx) => {
+        const base = idx * IMPORT_COLS.length;
+        values.push(`(${IMPORT_COLS.map((_, j) => `$${base + j + 1}`).join(', ')})`);
+        IMPORT_COLS.forEach((c) => params.push(row[c] === undefined ? null : row[c]));
+      });
+      await pool.query(
+        `INSERT INTO programs (${IMPORT_COLS.join(', ')})
+         VALUES ${values.join(', ')}
+         ON CONFLICT (university, name, (COALESCE(campus, '')), level) DO UPDATE SET
+           ${setClause}, is_active = TRUE, updated_at = NOW()`,
+        params
+      );
+      processed += chunk.length;
+    }
+
+    res.json({ success: true, processed, failed: errors.length, errors: errors.slice(0, 50), total_received: list.length });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
 // ─── POST /api/programs — chairman-only manual add ──────────────────────────
 router.post('/', verifyToken, chairmanOnly, async (req, res) => {
   try {

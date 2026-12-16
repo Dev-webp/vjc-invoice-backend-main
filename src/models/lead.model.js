@@ -1,5 +1,10 @@
 const pool = require('../config/db');
 const { getCheckedInHrmsEmails } = require('../utils/hrmsAttendance');
+const latestActivityColumn = `GREATEST(
+  l.updated_at,
+  COALESCE((SELECT MAX(n.created_at) FROM lead_notes n WHERE n.lead_id = l.id), l.updated_at),
+  COALESCE((SELECT MAX(f.created_at) FROM lead_followups f WHERE f.lead_id = l.id), l.updated_at)
+) AS latest_activity_at`;
 
 let leadFollowupsTableReady;
 const ensureLeadFollowupsTable = () => {
@@ -268,6 +273,7 @@ if (role !== 'chairman' && role !== 'mis-executive') {
     const result = await pool.query(
       `SELECT l.*,
             (SELECT COUNT(*) FROM lead_notes n WHERE n.lead_id = l.id) AS notes_count,
+            ${latestActivityColumn},
             (SELECT to_char(f.followup_date, 'YYYY-MM-DD') FROM lead_followups f
              WHERE f.lead_id = l.id AND COALESCE(f.done, false) = false
              ORDER BY f.followup_date, f.followup_time LIMIT 1) AS next_followup_date,
@@ -288,6 +294,7 @@ if (role !== 'chairman' && role !== 'mis-executive') {
   const result = await pool.query(
     `SELECT l.*,
             (SELECT COUNT(*) FROM lead_notes n WHERE n.lead_id = l.id) AS notes_count,
+            ${latestActivityColumn},
             (SELECT to_char(f.followup_date, 'YYYY-MM-DD') FROM lead_followups f
              WHERE f.lead_id = l.id AND COALESCE(f.done, false) = false
              ORDER BY f.followup_date, f.followup_time LIMIT 1) AS next_followup_date,
@@ -305,7 +312,11 @@ if (role !== 'chairman' && role !== 'mis-executive') {
 };
 
 const getLeadById = async (id) => {
-  const result = await pool.query('SELECT * FROM leads WHERE id = $1', [id]);
+  const result = await pool.query(
+    `SELECT l.*, ${latestActivityColumn}
+     FROM leads l WHERE l.id = $1`,
+    [id]
+  );
   return result.rows[0];
 };
 
@@ -372,6 +383,10 @@ const addLeadFollowup = async (leadId, data, createdBy) => {
        VALUES ($1, $2, $3, $4, $5)
        RETURNING *`,
       [leadId, createdBy, data.remarks.trim(), data.followup_date, data.followup_time]
+    );
+    await client.query(
+      `UPDATE leads SET updated_at = NOW() WHERE id = $1`,
+      [leadId]
     );
     await client.query('COMMIT');
     return result.rows[0];
@@ -589,6 +604,10 @@ const addNoteToLead = async (leadId, data, commentedBy) => {
        RETURNING *`,
       [leadId, remark, !!add_to_reminder, reminder_date || null, reminder_time || null, commentedBy]
     );
+    await client.query(
+      `UPDATE leads SET updated_at = NOW() WHERE id = $1`,
+      [leadId]
+    );
     await client.query('COMMIT');
     return result.rows[0];
   } catch (error) {
@@ -602,7 +621,7 @@ const addNoteToLead = async (leadId, data, commentedBy) => {
 // ── Full profile-history page (screenshot 4) ────────────────────────────────
 const getLeadProfileHistory = async (leadId) => {
   const leadResult = await pool.query(
-    `SELECT l.*,
+    `SELECT l.*, ${latestActivityColumn},
             cb.name AS created_by_name,
             ab.name AS assigned_by_name,
             at.name AS assigned_to_name

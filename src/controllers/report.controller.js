@@ -10,7 +10,8 @@ const wrap = (fn) => async (req, res) => {
     const year      = req.query.year  || null;
     const month     = req.query.month || null;
     const day       = req.query.day   || null;
-    const data = await fn({ role, userId, dateRange, year, month, day });
+    const paymentMode = req.query.paymentMode || null;
+    const data = await fn({ role, userId, dateRange, year, month, day, paymentMode });
     res.json({ success: true, data });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });

@@ -61,6 +61,9 @@ test('lead queries filter by assigned date and pending or completed follow-ups',
   assert.match(leadQueries[1].sql, /fn\.followup_date = \$1::date/);
   assert.doesNotMatch(leadQueries[1].sql, /NOT LIKE 'Superseded by follow-up scheduled for %'/);
   assert.match(leadQueries[0].sql, /AS latest_feedback/);
+  assert.match(leadQueries[0].sql, /AS latest_activity_at/);
+  assert.match(leadQueries[0].sql, /MAX\(n\.created_at\).*lead_notes/);
+  assert.match(leadQueries[0].sql, /MAX\(f\.created_at\).*lead_followups/);
   assert.match(leadQueries[0].sql, /SELECT f\.remark, f\.created_at, f\.id, 1/);
   assert.doesNotMatch(leadQueries[0].sql, /'Follow-up ' \|\| to_char\(f\.followup_date/);
 });

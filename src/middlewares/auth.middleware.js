@@ -22,9 +22,7 @@ const chairmanOnly = (req, res, next) => {
   next();
 };
 
-// Only the chairman (director) can create, edit or deactivate services.
-// The per-user "services" permission flag is deliberately ignored: every employee
-// account was created with it turned on, which let employees change prices.
+// Only the chairman (director) can edit or deactivate services.
 const servicesAccess = (req, res, next) => {
   if (req.user?.role === "chairman") {
     return next();
@@ -32,4 +30,11 @@ const servicesAccess = (req, res, next) => {
   return res.status(403).json({ success: false, message: "You don't have access to manage services" });
 };
 
-module.exports = { verifyToken, chairmanOnly, servicesAccess };
+const servicesCreateAccess = (req, res, next) => {
+  if (req.user?.role === "chairman" || req.user?.permissions?.services === true) {
+    return next();
+  }
+  return res.status(403).json({ success: false, message: "You don't have access to add services" });
+};
+
+module.exports = { verifyToken, chairmanOnly, servicesAccess, servicesCreateAccess };

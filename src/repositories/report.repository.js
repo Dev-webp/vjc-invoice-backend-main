@@ -229,38 +229,171 @@ const customerBalanceSummary = async ({ role, userId, dateRange } = {}) => {
 };
 
 // 8. Sales by Sales Person
-const salesBySalesPerson = async ({ role, userId, year, month, day } = {}) => {
+const salesBySalesPerson = async ({ role, userId, year, month, day, paymentMode } = {}) => {
   let dateFilter = '';
   if (year)  dateFilter += ` AND EXTRACT(YEAR FROM i.invoice_date) = ${Number(year)}`;
   if (month) dateFilter += ` AND EXTRACT(MONTH FROM i.invoice_date) = ${Number(month)}`;
   if (day)   dateFilter += ` AND EXTRACT(DAY FROM i.invoice_date) = ${Number(day)}`;
 
+  const values = [paymentMode || null];
   const userFilter = (role !== 'chairman' && role !== 'mis-executive' && userId)
     ? `AND u.id = ${userId}`
     : '';
 
   const result = await pool.query(`
+    WITH invoice_modes AS (
+      SELECT pe.invoice_id,
+             COALESCE(
+               NULLIF(BTRIM(pe.payment_mode), ''),
+               NULLIF(BTRIM(p.payment_method), ''),
+               NULLIF(BTRIM(i.payment_mode), '')
+             ) AS mode
+      FROM payment_entries pe
+      JOIN invoices i ON i.id = pe.invoice_id
+      LEFT JOIN payments p ON p.id = pe.payment_id
+      WHERE COALESCE(
+              NULLIF(BTRIM(pe.payment_mode), ''),
+              NULLIF(BTRIM(p.payment_method), ''),
+              NULLIF(BTRIM(i.payment_mode), '')
+            ) IS NOT NULL
+
+      UNION
+
+      SELECT i.id,
+             COALESCE(NULLIF(BTRIM(p.payment_method), ''), NULLIF(BTRIM(i.payment_mode), '')) AS mode
+      FROM payments p
+      JOIN invoices i ON p.invoice_id = i.id::text OR p.invoice_id = i.invoice_number
+      WHERE COALESCE(p.amount_received, 0) > 0
+        AND NOT EXISTS (
+          SELECT 1 FROM payment_entries pe WHERE pe.payment_id = p.id
+        )
+        AND COALESCE(NULLIF(BTRIM(p.payment_method), ''), NULLIF(BTRIM(i.payment_mode), '')) IS NOT NULL
+
+      UNION
+
+      SELECT i.id, NULLIF(BTRIM(i.payment_mode), '') AS mode
+      FROM invoices i
+      WHERE NULLIF(BTRIM(i.payment_mode), '') IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM payment_entries pe WHERE pe.invoice_id = i.id
+        )
+        AND NOT EXISTS (
+          SELECT 1
+          FROM payments p
+          WHERE (p.invoice_id = i.id::text OR p.invoice_id = i.invoice_number)
+            AND COALESCE(p.amount_received, 0) > 0
+        )
+    ),
+    filtered_invoices AS (
+      SELECT i.*
+      FROM invoices i
+      WHERE i.status = 'Approved'
+        ${dateFilter}
+        AND ($1::text IS NULL OR EXISTS (
+          SELECT 1
+          FROM invoice_modes ipm
+          WHERE ipm.invoice_id = i.id
+            AND LOWER(BTRIM(ipm.mode)) = LOWER($1::text)
+        ))
+    )
     SELECT
+      u.id AS user_id,
       u.name AS person,
       u.email AS email,
       COUNT(i.id) AS invoices,
+      COALESCE((
+        SELECT STRING_AGG(DISTINCT ipm.mode, ', ' ORDER BY ipm.mode)
+        FROM filtered_invoices fi
+        JOIN invoice_modes ipm ON ipm.invoice_id = fi.id
+        WHERE fi.created_by = u.id
+      ), '—') AS payment_modes,
       COALESCE(SUM(i.total_amount), 0) AS amount,
       COALESCE(SUM(i.paid_amount), 0) AS paid,
       COALESCE(SUM(i.balance_amount), 0) AS pending
     FROM users u
-    LEFT JOIN invoices i
-      ON i.created_by = u.id
-      AND i.status = 'Approved'
-      ${dateFilter}
+    LEFT JOIN filtered_invoices i ON i.created_by = u.id
     WHERE u.role != 'chairman'
     ${userFilter}
     GROUP BY u.id, u.name, u.email
     ORDER BY amount DESC
-  `);
+  `, values);
+
+  const paymentBreakdown = await pool.query(`
+    WITH mode_receipts AS (
+      SELECT
+        i.created_by AS user_id,
+        COALESCE(
+          NULLIF(BTRIM(pe.payment_mode), ''),
+          NULLIF(BTRIM(p.payment_method), ''),
+          NULLIF(BTRIM(i.payment_mode), '')
+        ) AS payment_mode,
+        pe.amount AS amount
+      FROM payment_entries pe
+      JOIN invoices i ON i.id = pe.invoice_id
+      LEFT JOIN payments p ON p.id = pe.payment_id
+      WHERE pe.verification_status = 'Verified'
+        AND i.status = 'Approved'
+        ${dateFilter}
+
+      UNION ALL
+
+      SELECT
+        i.created_by AS user_id,
+        COALESCE(NULLIF(BTRIM(p.payment_method), ''), NULLIF(BTRIM(i.payment_mode), '')) AS payment_mode,
+        p.amount_received AS amount
+      FROM payments p
+      JOIN invoices i ON p.invoice_id = i.id::text OR p.invoice_id = i.invoice_number
+      WHERE COALESCE(p.amount_received, 0) > 0
+        AND i.status = 'Approved'
+        AND NOT EXISTS (
+          SELECT 1 FROM payment_entries pe WHERE pe.payment_id = p.id
+        )
+        ${dateFilter}
+
+      UNION ALL
+
+      SELECT
+        i.created_by AS user_id,
+        NULLIF(BTRIM(i.payment_mode), '') AS payment_mode,
+        i.paid_amount AS amount
+      FROM invoices i
+      WHERE COALESCE(i.paid_amount, 0) > 0
+        AND i.status = 'Approved'
+        AND NOT EXISTS (
+          SELECT 1 FROM payment_entries pe WHERE pe.invoice_id = i.id
+        )
+        AND NOT EXISTS (
+          SELECT 1
+          FROM payments p
+          WHERE (p.invoice_id = i.id::text OR p.invoice_id = i.invoice_number)
+            AND COALESCE(p.amount_received, 0) > 0
+        )
+        ${dateFilter}
+    )
+    SELECT user_id, payment_mode, SUM(amount) AS amount
+    FROM mode_receipts
+    WHERE payment_mode IS NOT NULL
+      AND ($1::text IS NULL OR LOWER(BTRIM(payment_mode)) = LOWER($1::text))
+    GROUP BY user_id, payment_mode
+    ORDER BY user_id, payment_mode
+  `, values);
+  const paymentModeBreakdowns = new Map();
+  for (const row of paymentBreakdown.rows) {
+    const userId = Number(row.user_id);
+    if (!paymentModeBreakdowns.has(userId)) paymentModeBreakdowns.set(userId, []);
+    paymentModeBreakdowns.get(userId).push({
+      mode: row.payment_mode,
+      amount: Number(row.amount || 0),
+    });
+  }
+
   return result.rows.map(r => ({
+    userId: Number(r.user_id),
     person: r.person,
     email: r.email,
     invoices: Number(r.invoices),
+    paymentModes: r.payment_modes || '—',
+    paymentModeBreakdown: paymentModeBreakdowns.get(Number(r.user_id)) || [],
     amount: Number(r.amount),
     paid: Number(r.paid),
     pending: Number(r.pending),

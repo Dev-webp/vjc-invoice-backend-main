@@ -89,7 +89,10 @@ const itemController = {
   },
 create: async (req, res) => {
     try {
-      const item = await itemService.createItem(req.body, req.user?.id);
+      const itemData = req.user?.role === 'chairman'
+        ? req.body
+        : { ...req.body, status: 'Active' };
+      const item = await itemService.createItem(itemData, req.user?.id);
       res.json({ success: true, item });  // ✅ ఈ line missing ఉంది!
     } catch (err) {
       res.status(400).json({ success: false, message: err.message });

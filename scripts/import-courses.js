@@ -190,6 +190,18 @@ async function updateImportProgress(runId, imported, failed, page, totalPages) {
     totalPages = Math.ceil(totalRecords / PER_PAGE);
     const pagesToRun = MAX_PAGES > 0 ? Math.min(totalPages, MAX_PAGES) : totalPages;
 
+    // Resume: if the latest run died mid-way (status still 'running'),
+    // skip pages it already completed. Imported rows are upserted anyway,
+    // so re-fetching them would only waste time.
+    const latestRun = await pool.query(
+      `SELECT id, last_page, status FROM course_import_runs ORDER BY id DESC LIMIT 1`
+    );
+    const startPage =
+      latestRun.rows[0] && latestRun.rows[0].status === 'running' && latestRun.rows[0].last_page > 0
+        ? Math.min(latestRun.rows[0].last_page + 1, pagesToRun + 1)
+        : 1;
+    if (startPage > 1) console.log(`Resuming from page ${startPage} (previous run reached page ${latestRun.rows[0].last_page})`);
+
     const run = await pool.query(
       `INSERT INTO course_import_runs (status, total_source_records, total_pages)
        VALUES ('running', $1, $2) RETURNING id`,
@@ -198,9 +210,9 @@ async function updateImportProgress(runId, imported, failed, page, totalPages) {
     runId = run.rows[0].id;
 
     console.log('Total source records:', totalRecords);
-    console.log('Total pages:', totalPages, '| pages to run:', pagesToRun);
+    console.log('Total pages:', totalPages, '| pages to run:', pagesToRun, '| start page:', startPage);
 
-    for (let page = 1; page <= pagesToRun; page++) {
+    for (let page = startPage; page <= pagesToRun; page++) {
       try {
         const data = page === 1 ? firstPage : await fetchCoursePage(page);
         if (data.count !== totalRecords) throw new Error('Source record count changed during import');

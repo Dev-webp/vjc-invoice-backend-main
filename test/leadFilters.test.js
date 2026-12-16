@@ -50,9 +50,18 @@ test('lead queries filter by assigned date and pending or completed follow-ups',
     filters: { ...sharedFilters, followup: 'completed' },
     includeHistory: true,
   });
+  await leadModel.getAllLeads({
+    role: 'chairman',
+    userId: 1,
+    filters: {
+      dateField: 'updated',
+      dateFrom: '2026-12-11',
+      dateTo: '2026-12-16',
+    },
+  });
 
   const leadQueries = queries.filter(({ sql }) => sql.includes('SELECT l.*'));
-  assert.equal(leadQueries.length, 2);
+  assert.equal(leadQueries.length, 3);
   assert.match(leadQueries[0].sql, /l\.assigned_at::date BETWEEN/);
   assert.match(leadQueries[0].sql, /fn\.done, false\) = false/);
   assert.match(leadQueries[0].sql, /fn\.followup_date = \$1::date/);
@@ -66,4 +75,6 @@ test('lead queries filter by assigned date and pending or completed follow-ups',
   assert.match(leadQueries[0].sql, /MAX\(f\.created_at\).*lead_followups/);
   assert.match(leadQueries[0].sql, /SELECT f\.remark, f\.created_at, f\.id, 1/);
   assert.doesNotMatch(leadQueries[0].sql, /'Follow-up ' \|\| to_char\(f\.followup_date/);
+  assert.match(leadQueries[2].sql, /GREATEST\([\s\S]*MAX\(n\.created_at\)[\s\S]*MAX\(f\.created_at\)[\s\S]*\)::date BETWEEN/);
+  assert.deepEqual(leadQueries[2].values, ['2026-12-11', '2026-12-16']);
 });

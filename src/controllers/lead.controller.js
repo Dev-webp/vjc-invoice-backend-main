@@ -51,8 +51,8 @@ const getLeadFilters = (query) => {
     return { error: 'A valid date range is required' };
   }
   const dateField = query.dateField || 'created';
-  if (!['created', 'assigned'].includes(dateField)) {
-    return { error: 'Date field must be created or assigned' };
+  if (!['created', 'assigned', 'updated'].includes(dateField)) {
+    return { error: 'Date field must be created, assigned, or updated' };
   }
 
   const serviceCategory = query.serviceCategory || query.serviceType;

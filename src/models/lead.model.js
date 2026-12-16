@@ -1,10 +1,11 @@
 const pool = require('../config/db');
 const { getCheckedInHrmsEmails } = require('../utils/hrmsAttendance');
-const latestActivityColumn = `GREATEST(
+const latestActivityExpression = `GREATEST(
   l.updated_at,
   COALESCE((SELECT MAX(n.created_at) FROM lead_notes n WHERE n.lead_id = l.id), l.updated_at),
   COALESCE((SELECT MAX(f.created_at) FROM lead_followups f WHERE f.lead_id = l.id), l.updated_at)
-) AS latest_activity_at`;
+)`;
+const latestActivityColumn = `${latestActivityExpression} AS latest_activity_at`;
 
 let leadFollowupsTableReady;
 const ensureLeadFollowupsTable = () => {
@@ -213,7 +214,12 @@ if (role !== 'chairman' && role !== 'mis-executive') {
   }
   if (filters.dateFrom && filters.dateTo) {
     values.push(filters.dateFrom, filters.dateTo);
-    const dateColumn = filters.dateField === 'assigned' ? 'l.assigned_at' : 'l.created_at';
+    const dateColumns = {
+      created: 'l.created_at',
+      assigned: 'l.assigned_at',
+      updated: latestActivityExpression,
+    };
+    const dateColumn = dateColumns[filters.dateField] || dateColumns.created;
     conditions.push(`${dateColumn}::date BETWEEN $${values.length - 1} AND $${values.length}`);
   }
 

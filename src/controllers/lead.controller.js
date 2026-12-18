@@ -71,7 +71,7 @@ const getLeadFilters = (query) => {
   if (followupDate && !isValidISODate(followupDate)) {
     return { error: 'Follow-up date must be a valid YYYY-MM-DD date' };
   }
-  if (['date', 'pending', 'completed'].includes(followup) && !followupDate) {
+  if (followup === 'date' && !followupDate) {
     return { error: 'A follow-up date is required for this filter' };
   }
 

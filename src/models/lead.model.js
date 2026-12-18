@@ -225,32 +225,6 @@ if (role !== 'chairman' && role !== 'mis-executive') {
 
   const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
-  // Urgency-first ordering: SLA breach → fresh lead with no response →
-  // follow-up due today → normal → closed/dead bottom.
-  const slaUrgentExpr = `l.sla_deadline IS NOT NULL
-              AND l.sla_deadline < NOW() + INTERVAL '10 minutes'
-              AND NOT EXISTS (SELECT 1 FROM lead_notes fn WHERE fn.lead_id = l.id AND fn.created_at::date = CURRENT_DATE)
-              AND NOT EXISTS (SELECT 1 FROM lead_followups fn WHERE fn.lead_id = l.id AND fn.created_at::date = CURRENT_DATE)`;
-  const priorityRankExpr = `CASE
-         WHEN l.status IN ('Closed','Dead','CONVERTED','VISA APPROVED','Pending Agreement') THEN 4
-         WHEN ${slaUrgentExpr} THEN 0
-         WHEN l.assigned_at IS NOT NULL
-              AND l.assigned_at > NOW() - INTERVAL '30 minutes'
-              AND NOT EXISTS (SELECT 1 FROM lead_notes fn WHERE fn.lead_id = l.id AND fn.created_at > l.assigned_at)
-              AND NOT EXISTS (SELECT 1 FROM lead_followups fn WHERE fn.lead_id = l.id AND fn.created_at > l.assigned_at)
-           THEN 1
-         WHEN (SELECT to_char(f.followup_date, 'YYYY-MM-DD') FROM lead_followups f
-               WHERE f.lead_id = l.id AND COALESCE(f.done, false) = false
-               ORDER BY f.followup_date, f.followup_time LIMIT 1)
-              = to_char(CURRENT_DATE, 'YYYY-MM-DD') THEN 2
-         ELSE 3
-       END`;
-  const priorityOrderBy = `
-     ORDER BY
-       ${priorityRankExpr},
-       CASE WHEN ${slaUrgentExpr} THEN l.sla_deadline END ASC NULLS LAST,
-       l.created_at DESC`;
-
   const latestFeedbackColumn = `(
             SELECT activity.remark
             FROM (
@@ -316,7 +290,7 @@ if (role !== 'chairman' && role !== 'mis-executive') {
             at.name AS assigned_to_name
            ${joins}
            ${whereClause}
-           ${priorityOrderBy}
+           ORDER BY l.created_at DESC
            LIMIT $${pageValues.length - 1} OFFSET $${pageValues.length}`,
       pageValues
     );
@@ -337,7 +311,7 @@ if (role !== 'chairman' && role !== 'mis-executive') {
             at.name AS assigned_to_name
      ${joins}
      ${whereClause}
-     ${priorityOrderBy}`,
+     ORDER BY l.created_at DESC`,
     values
   );
   return result.rows;

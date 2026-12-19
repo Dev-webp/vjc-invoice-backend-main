@@ -28,7 +28,7 @@ const partyBlock = (f) => {
 };
 
 const page1 = (f) => `
-  <h1 class="title">SERVICE AGREEMENT</h1>
+  <h1 class="title">GERMANY OPPORTUNITY CARD SERVICE AGREEMENT</h1>
   <p>This Deed of SERVICE AGREEMENT is made and executed on this day <b>${longDate(f.agreement_date)}</b> at ${esc(getBranch(f.branch_key).city)} between:</p>
   <p class="party"><b>${esc(getBranch(f.branch_key).company_line)},<br>
   ${getBranch(f.branch_key).address_lines.map(esc).join(' ')}</b></p>

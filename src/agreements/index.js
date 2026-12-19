@@ -19,7 +19,7 @@ const render = async (serviceKey, fields, defaults = {}, opts = {}) => {
   const t = TEMPLATES[serviceKey];
   if (!t) throw new Error(`No agreement template for ${serviceKey}`);
   const html = buildHtml(t.pages(withWords(fields)), {
-    offsetX: defaults.print_offset_x_mm, offsetY: defaults.print_offset_y_mm, frame: opts.frame !== false,
+    offsetX: defaults.print_offset_x_mm, offsetY: defaults.print_offset_y_mm, frame: opts.frame !== undefined ? opts.frame : defaults.draw_frame === true,
   });
   return { html, pdf: opts.htmlOnly ? null : await generateExactA4Pdf(html, overflowCheck), version: t.VERSION };
 };

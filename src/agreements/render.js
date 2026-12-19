@@ -25,13 +25,13 @@ body{font-family:'AgrSerif',serif;font-size:11pt;line-height:1.3;color:#000}
 .shift{position:absolute;inset:0;transform:translate(${offX}mm,${offY}mm)}
 .frame{position:absolute;left:${L.FRAME}mm;top:${L.FRAME}mm;right:${L.FRAME}mm;bottom:${L.FRAME}mm;${frame ? 'border:0.5mm solid #000;' : ''}}
 .body{position:absolute;left:${L.FRAME + L.PAD}mm;right:${L.FRAME + L.PAD}mm;overflow:hidden;text-align:justify}
-.p1 .body{top:${L.PAGE1_TOP}mm;bottom:${L.FRAME + L.FOOTER_H + 2}mm}
-.pn .body{top:${L.BODY_TOP}mm;bottom:${L.FRAME + L.FOOTER_H + 2}mm}
-.foot{position:absolute;left:${L.FRAME + L.PAD}mm;right:${L.FRAME + L.PAD}mm;bottom:${L.FRAME + 3}mm;height:${L.FOOTER_H}mm;display:flex;justify-content:space-between;align-items:flex-end;font-size:9.5pt}
+.p1 .body{font-size:9.6pt;line-height:1.25;top:${L.PAGE1_TOP}mm;bottom:${L.FOOT_BOTTOM + L.FOOTER_H + 2}mm}
+.pn .body{font-size:10.6pt;top:${L.BODY_TOP}mm;bottom:${L.FOOT_BOTTOM + L.FOOTER_H + 2}mm}
+.foot{position:absolute;left:${L.FRAME + L.PAD}mm;right:${L.FRAME + L.PAD}mm;bottom:${L.FOOT_BOTTOM}mm;height:${L.FOOTER_H}mm;display:flex;justify-content:space-between;align-items:flex-end;font-size:9.5pt}
 .foot .sig{width:62mm;text-align:center}
-.foot .box{height:17mm;border:0.3mm solid #000;margin-bottom:1.5mm}
+.foot .box{height:11mm;margin-bottom:1.5mm}
 p{margin:0 0 1.6mm}
-.title{text-align:center;font-size:15pt;margin:0 0 3mm;text-decoration:underline}
+.title{text-align:center;font-size:12pt;margin:0 0 2mm;text-decoration:underline}
 .center{text-align:center}
 .ind{padding-left:4mm}
 .h{margin-top:2mm}

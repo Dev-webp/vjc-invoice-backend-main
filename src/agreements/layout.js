@@ -3,10 +3,10 @@
 module.exports = {
   PAGE_W: 210,
   PAGE_H: 297,
-  FRAME_T: 27, FRAME_B: 32, FRAME_L: 19, FRAME_R: 12, // printed border position, measured from the signed sample
-  TEXT_L: 22, TEXT_R: 15,   // text margins from the paper edge (inside the border)
+  FRAME_T: 27, FRAME_B: 34, FRAME_L: 19, FRAME_R: 12, // printed border position, measured from the signed sample
+  TEXT_L: 24, TEXT_R: 17,   // text margins from the paper edge (inside the border)
   FOOTER_H: 20,         // signature space (stamped by hand) + label at the bottom of every page
-  FOOT_BOTTOM: 36,      // label baseline distance from the bottom edge; matches the signed sample (about 261 mm from the top)
-  PAGE1_TOP: 160,       // page 1 text starts here; the stamp paper's printed stamp is above this line
-  BODY_TOP: 28,         // pages 2 onward: text starts here
+  FOOT_BOTTOM: 41,      // label baseline distance from the bottom edge; matches the signed sample (about 261 mm from the top)
+  PAGE1_TOP: 157,       // page 1 text starts here; the stamp paper's printed stamp is above this line
+  BODY_TOP: 32,         // pages 2 onward: text starts here
 };

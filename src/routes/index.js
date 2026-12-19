@@ -22,6 +22,7 @@ const walkInRoutes = require('./walkin.routes');
 const discountRoutes = require('./discount.routes');
 const programRoutes  = require('./program.routes');
 const courseRoutes   = require('./course.routes');
+const agreementDocRoutes = require('./agreementDoc.routes');
 
 // CSV Export - standalone endpoint (must be first, before use() calls)
 router.get('/export-leads-csv', verifyToken, leadController.exportCSV);
@@ -44,4 +45,5 @@ router.use('/cron', cronRoutes);
 router.use('/recycle', recycleRoutes);
 router.use('/programs', programRoutes);
 router.use('/courses',  courseRoutes);
+router.use('/agreements', agreementDocRoutes);
 module.exports = router;

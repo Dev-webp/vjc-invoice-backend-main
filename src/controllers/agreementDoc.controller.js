@@ -31,6 +31,7 @@ module.exports = {
   signedFile: wrap(async (req, res) => { const f = await svc.downloadSigned({ id: Number(req.params.id), userId: uid(req) }); sendFile(res, f.buffer, f.name, f.mime); }),
   cancel: wrap(async (req, res) => ok(res, await svc.cancel({ id: Number(req.params.id), reason: req.body.reason, role: req.user?.role, userId: uid(req) }))),
   recreate: wrap(async (req, res) => ok(res, await svc.recreateFromCancelled({ id: Number(req.params.id), userId: uid(req) }))),
+  eligible: wrap(async (req, res) => ok(res, await svc.eligible(Number(req.query.lead_id)))),
   list: wrap(async (req, res) => ok(res, { agreements: await svc.listFor({ leadId: Number(req.query.lead_id) || null, customerId: Number(req.query.customer_id) || null, invoiceId: Number(req.query.invoice_id) || null }) })),
   history: wrap(async (req, res) => ok(res, { events: await svc.history(Number(req.params.id)) })),
   signedCheck: wrap(async (req, res) => ok(res, await svc.signedCheck({ customerId: Number(req.query.customer_id), serviceKey: String(req.query.service_key || '') }))),

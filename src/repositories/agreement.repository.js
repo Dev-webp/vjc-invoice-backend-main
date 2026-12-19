@@ -30,6 +30,9 @@ const list = async ({ leadId, customerId, invoiceId }) => {
   return (await q(null, `SELECT ${META} FROM agreements a WHERE ${where.join(' AND ')} ORDER BY a.id DESC`, p)).rows;
 };
 
+const approvedInvoicesForLead = async (leadId) =>
+  (await q(null, `SELECT id, invoice_number, customer_id, service_type, total_amount, grand_total, paid_amount, invoice_date FROM invoices WHERE lead_id=$1 AND status='Approved' ORDER BY id DESC`, [leadId])).rows;
+
 const insertDraft = async ({ customerId, leadId, invoiceId, serviceKey, version, fields, replacesId, userId }) =>
   (await q(null,
     `INSERT INTO agreements (customer_id, lead_id, invoice_id, service_key, template_version, fields, replaces_id, created_by)
@@ -78,7 +81,7 @@ const signedFor = async (customerId, serviceKey) =>
   (await q(null, `SELECT id, agreement_no, signed_at FROM agreements WHERE customer_id=$1 AND service_key=$2 AND status='Signed' ORDER BY id DESC LIMIT 1`, [customerId, serviceKey])).rows[0];
 
 module.exports = {
-  pool, getTemplate, listTemplates, setTemplateDefaults, getInvoice, getCustomer, getLead, get, getForUpdate, getLive, list,
+  approvedInvoicesForLead, pool, getTemplate, listTemplates, setTemplateDefaults, getInvoice, getCustomer, getLead, get, getForUpdate, getLive, list,
   insertDraft, updateDraftFields, deleteDraft, nextNumber, markGenerated, getPdf, getSignedFile, markSigned, markCancelled,
   saveCustomerExtras, addEvent, events, signedFor,
 };

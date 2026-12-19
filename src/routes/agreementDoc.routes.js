@@ -13,6 +13,7 @@ const uploadOne = (req, res, next) => upload.single('file')(req, res, (err) => {
 router.use(verifyToken);
 router.get('/services', c.services);
 router.get('/prefill', c.prefill);
+router.get('/eligible', c.eligible);
 router.get('/', c.list);
 router.get('/signed-check', c.signedCheck);
 router.get('/services/:key/calibration', chairmanOnly, c.calibration);

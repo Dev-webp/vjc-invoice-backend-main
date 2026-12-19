@@ -68,7 +68,9 @@ const createDraft = async ({ invoiceId, serviceKey, edits = {}, userId }) => {
 const view = async (id, inv) => {
   const a = await mustAgreement(id);
   const invoice = inv || (await repo.getInvoice(a.invoice_id));
-  return { agreement: clean(a), problems: a.status === 'Draft' ? F.validateFields(a.fields) : [], warnings: F.compareWithInvoice(a.fields, invoice || {}) };
+  let words = null;
+  try { words = { total: F.withWords(a.fields).total_words, paid: F.withWords(a.fields).paid_words, due: F.withWords(a.fields).due_words }; } catch { /* amount not valid yet */ }
+  return { agreement: clean(a), words, problems: a.status === 'Draft' ? F.validateFields(a.fields) : [], warnings: F.compareWithInvoice(a.fields, invoice || {}) };
 };
 
 const updateDraft = async ({ id, edits, userId }) => {
@@ -177,6 +179,12 @@ const recreateFromCancelled = async ({ id, userId }) => {
 
 const calibrationPdf = async (serviceKey) => calibration((await mustTemplate(serviceKey)).defaults || {});
 
+// For the lead drawer: the approved invoices (the button shows only if there is one) and what already exists.
+const eligible = async (leadId) => ({
+  invoices: await repo.approvedInvoicesForLead(leadId),
+  agreements: await repo.list({ leadId }),
+});
+
 const listFor = async (q) => (await repo.list(q)).map(clean);
 const history = async (id) => repo.events(id);
 
@@ -202,5 +210,5 @@ const updateDefaults = async ({ serviceKey, defaults, userId }) => {
 
 module.exports = {
   AgreementError, listServices, prefill, createDraft, view, updateDraft, previewPdf, generate, downloadPdf,
-  uploadSigned, downloadSigned, cancel, recreateFromCancelled, calibrationPdf, listFor, history, signedCheck, updateDefaults,
+  uploadSigned, downloadSigned, cancel, recreateFromCancelled, calibrationPdf, eligible, listFor, history, signedCheck, updateDefaults,
 };

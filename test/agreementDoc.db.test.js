@@ -35,6 +35,11 @@ test('agreement life cycle', async (t) => {
     assert.equal(p.fields.due_amount, 21300);
     assert.equal(p.fields.blocked_account_text, 'Rs 14 - 15 lac');
   });
+  await t.test('lead drawer list: approved invoices only', async () => {
+    const e = await svc.eligible(1);
+    assert.deepEqual(e.invoices.map((i) => i.id), [1]);
+    assert.deepEqual(e.agreements, []);
+  });
   await t.test('create draft, edit it, and one live agreement per invoice and service', async () => {
     const v = await svc.createDraft({ invoiceId: 1, serviceKey: 'GOC', edits: full(), userId: 7 });
     id = v.agreement.id;
@@ -45,6 +50,7 @@ test('agreement life cycle', async (t) => {
     assert.equal(e.agreement.fields.total_amount, 40000);
     assert.equal(e.agreement.fields.due_amount, 20000);
     assert.equal(e.agreement.fields.branch_key, 'HYD');
+    assert.equal(e.words.total, 'Forty Thousand');
     assert.equal(e.warnings.length, 1); // differs from the invoice: warning only
   });
   await t.test('an incomplete draft cannot be generated', async () => {

@@ -3,6 +3,7 @@ const pool = require('../config/db');
 const META = `a.id, a.agreement_no, a.customer_id, a.lead_id, a.invoice_id, a.service_key, a.template_version,
   a.status, a.fields, a.stamp_paper_no, a.stamp_paper_date, a.pdf_sha256, a.generated_by, a.generated_at,
   a.sign_method, a.signed_file_name, a.signed_file_mime, a.signed_by, a.signed_at,
+  a.sign_token, a.signer_name, a.scan_name, a.scan_mime,
   a.cancelled_by, a.cancelled_at, a.cancel_reason, a.replaces_id, a.created_by, a.created_at, a.updated_at`;
 
 const q = (c, sql, p) => (c || pool).query(sql, p);
@@ -33,11 +34,11 @@ const list = async ({ leadId, customerId, invoiceId }) => {
 const approvedInvoicesForLead = async (leadId) =>
   (await q(null, `SELECT id, invoice_number, customer_id, service_type, total_amount, grand_total, paid_amount, invoice_date FROM invoices WHERE lead_id=$1 AND status='Approved' ORDER BY id DESC`, [leadId])).rows;
 
-const insertDraft = async ({ customerId, leadId, invoiceId, serviceKey, version, fields, replacesId, userId }) =>
+const insertDraft = async ({ customerId, leadId, invoiceId, serviceKey, version, fields, replacesId, userId, signToken }) =>
   (await q(null,
-    `INSERT INTO agreements (customer_id, lead_id, invoice_id, service_key, template_version, fields, replaces_id, created_by)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-    [customerId, leadId || null, invoiceId, serviceKey, version, fields, replacesId || null, userId])).rows[0];
+    `INSERT INTO agreements (customer_id, lead_id, invoice_id, service_key, template_version, fields, replaces_id, created_by, sign_token)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+    [customerId, leadId || null, invoiceId, serviceKey, version, fields, replacesId || null, userId, signToken || null])).rows[0];
 
 const updateDraftFields = async (id, fields) =>
   (await q(null, `UPDATE agreements SET fields=$2, updated_at=NOW() WHERE id=$1 AND status='Draft' RETURNING id`, [id, fields])).rows[0];
@@ -64,6 +65,32 @@ const markCancelled = async ({ id, reason, userId }) =>
     `UPDATE agreements SET status='Cancelled', cancelled_by=$2, cancelled_at=NOW(), cancel_reason=$3, updated_at=NOW()
      WHERE id=$1 AND status IN ('Generated','Signed') RETURNING id`, [id, userId, reason])).rows[0];
 
+// Public signing link lookups (no auth — the token is the credential).
+const getByToken = async (token) =>
+  (await q(null, `SELECT ${META} FROM agreements a WHERE a.sign_token=$1`, [String(token || '')])).rows[0];
+const getPdfByToken = async (token) =>
+  (await q(null, `SELECT id, agreement_no, status, pdf_data FROM agreements WHERE sign_token=$1`, [String(token || '')])).rows[0];
+
+// Consultant's scan of the printed bond paper — the document the client signs.
+const saveScan = async ({ id, data, name, mime }) =>
+  (await q(null,
+    `UPDATE agreements SET scan_data=$2, scan_name=$3, scan_mime=$4, updated_at=NOW()
+     WHERE id=$1 AND status='Generated' RETURNING id`, [id, data, name, mime])).rows[0];
+const getScan = async (id) =>
+  (await q(null, `SELECT id, agreement_no, status, scan_data, scan_name, scan_mime FROM agreements WHERE id=$1`, [id])).rows[0];
+const getScanByToken = async (token) =>
+  (await q(null, `SELECT id, agreement_no, status, scan_data, scan_name, scan_mime FROM agreements WHERE sign_token=$1`, [String(token || '')])).rows[0];
+
+// Client digital signature: stores the signature image + signer and the stamped PDF
+// as the signed copy. pdf_data stays untouched — the generated PDF is locked by trigger.
+const markESigned = async ({ id, agreementNo, signatureImage, signerName, pdf }) =>
+  (await q(null,
+    `UPDATE agreements SET status='Signed', sign_method='E-Sign', signature_image=$2, signer_name=$3,
+       signed_file_data=$4, signed_file_name=$5, signed_file_mime='application/pdf',
+       signed_at=NOW(), updated_at=NOW()
+     WHERE id=$1 AND status='Generated' RETURNING id`,
+    [id, signatureImage, signerName, pdf, `${agreementNo}-signed.pdf`])).rows[0];
+
 const saveCustomerExtras = async (c, customerId, f) =>
   q(c, `UPDATE customers SET
           father_name = COALESCE(NULLIF($2,''), father_name),
@@ -77,11 +104,19 @@ const addEvent = async (agreementId, event, actorId, detail, c) =>
 const events = async (agreementId) =>
   (await q(null, 'SELECT id, event, actor_id, detail, at FROM agreement_events WHERE agreement_id=$1 ORDER BY id', [agreementId])).rows;
 
+// Keep the legacy customer flags in sync so the existing "Send to Ops" gate passes.
+const markCustomerAgreementSigned = async (customerId, { agreementNo, signerName }) =>
+  q(null,
+    `UPDATE customers SET agreement_generated = true, agreement_signed = true,
+       agreement_signed_at = NOW(), agreement_signed_name = $2, agreement_number = $3
+     WHERE id = $1`, [customerId, signerName || null, agreementNo || null]);
+
 const signedFor = async (customerId, serviceKey) =>
   (await q(null, `SELECT id, agreement_no, signed_at FROM agreements WHERE customer_id=$1 AND service_key=$2 AND status='Signed' ORDER BY id DESC LIMIT 1`, [customerId, serviceKey])).rows[0];
 
 module.exports = {
   approvedInvoicesForLead, pool, getTemplate, listTemplates, setTemplateDefaults, getInvoice, getCustomer, getLead, get, getForUpdate, getLive, list,
   insertDraft, updateDraftFields, deleteDraft, nextNumber, markGenerated, getPdf, getSignedFile, markSigned, markCancelled,
-  saveCustomerExtras, addEvent, events, signedFor,
+  getByToken, getPdfByToken, markESigned, saveScan, getScan, getScanByToken,
+  saveCustomerExtras, addEvent, events, signedFor, markCustomerAgreementSigned,
 };

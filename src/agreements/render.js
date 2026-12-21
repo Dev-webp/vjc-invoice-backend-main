@@ -30,6 +30,8 @@ body{font-family:'AgrSerif',serif;font-size:11pt;line-height:1.3;color:#000}
 .foot{position:absolute;left:${L.TEXT_L}mm;right:${L.TEXT_R}mm;bottom:${L.FOOT_BOTTOM}mm;height:${L.FOOTER_H}mm;display:flex;justify-content:space-between;align-items:flex-end;font-size:9.5pt}
 .foot .sig{width:62mm;text-align:center}
 .foot .box{height:11mm;margin-bottom:1.5mm}
+.foot .box img{max-width:56mm;max-height:9.5mm}
+.foot .cap{font-size:7.5pt;color:#333}
 p{margin:0 0 1.6mm}
 .title{text-align:center;font-size:12pt;margin:0 0 2mm;text-decoration:underline}
 .center{text-align:center}
@@ -49,18 +51,19 @@ ul.dia{list-style:square}
 .wit .l{margin:6mm 0 0;border-bottom:0.2mm solid #000;height:7mm}
 `;
 
-const footer = () => `<div class="foot">
-  <div class="sig"><div class="box"></div>Signature of client/applicant</div>
+const footer = (signature, signatureName) => `<div class="foot">
+  <div class="sig"><div class="box">${signature ? `<img src="${signature}">` : ''}</div>${signatureName ? `<div class="cap">Digitally signed by ${signatureName}</div>` : ''}Signature of client/applicant</div>
   <div class="sig"><div class="box"></div>Signature of Consultant</div>
 </div>`;
 
 // pages: array of page-body HTML strings. options.frame: draw the frame (turn off if the paper already has one).
-const buildHtml = (pages, { offsetX = 0, offsetY = 0, frame = true } = {}) => {
+// options.signature / signatureName: client e-signature image (data URL) stamped into the client box.
+const buildHtml = (pages, { offsetX = 0, offsetY = 0, frame = true, signature = null, signatureName = '' } = {}) => {
   const sheets = pages.map((inner, i) => `
 <section class="pg ${i === 0 ? 'p1' : 'pn'}"><div class="shift">
   <div class="frame"></div>
   <div class="body">${inner}</div>
-  ${footer()}
+  ${footer(signature, signatureName)}
 </div></section>`).join('\n');
   return `<!doctype html><html><head><meta charset="utf-8"><style>${fontCss()}${css(Number(offsetX) || 0, Number(offsetY) || 0, frame)}</style></head><body>${sheets}</body></html>`;
 };

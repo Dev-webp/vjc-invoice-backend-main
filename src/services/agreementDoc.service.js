@@ -4,6 +4,7 @@ const repo = require('../repositories/agreement.repository');
 const rules = require('../utils/agreementRules');
 const F = require('../utils/agreementFields');
 const { render, calibration, TEMPLATES } = require('../agreements');
+const { signPage, waitPage } = require('../agreements/signPage');
 const { listBranches } = require('../agreements/branches');
 
 class AgreementError extends Error {
@@ -54,9 +55,10 @@ const createDraft = async ({ invoiceId, serviceKey, edits = {}, userId }) => {
   if (await repo.getLive(inv.id, serviceKey)) throw new AgreementError('An agreement already exists for this invoice and service', 409);
   const { fields } = await draftFor(inv, template);
   const merged = F.applyEdits(fields, edits);
+  const signToken = crypto.randomBytes(20).toString('hex');
   let row;
   try {
-    row = await repo.insertDraft({ customerId: inv.customer_id, leadId: inv.lead_id, invoiceId: inv.id, serviceKey, version: template.version, fields: merged, userId });
+    row = await repo.insertDraft({ customerId: inv.customer_id, leadId: inv.lead_id, invoiceId: inv.id, serviceKey, version: template.version, fields: merged, userId, signToken });
   } catch (e) {
     if (e.code === '23505') throw new AgreementError('An agreement already exists for this invoice and service', 409);
     throw e;
@@ -127,6 +129,12 @@ const downloadPdf = async ({ id, userId }) => {
   return { buffer: a.pdf_data, name: `${a.agreement_no}.pdf` };
 };
 
+// Keep customers.agreement_signed in sync so the legacy "Send to Ops" gate passes.
+const syncCustomerSigned = async (a, signerName) => {
+  try { await repo.markCustomerAgreementSigned(a.customer_id, { agreementNo: a.agreement_no, signerName }); }
+  catch (e) { console.error('customer agreement sync failed:', e.message); }
+};
+
 const detectMime = (buf) => {
   if (!buf || buf.length < 4) return null;
   if (buf.slice(0, 4).toString() === '%PDF') return 'application/pdf';
@@ -146,6 +154,7 @@ const uploadSigned = async ({ id, method, file, userId }) => {
   const ok = await repo.markSigned({ id, method, data: file.buffer, name, mime: real, userId });
   if (!ok) throw new AgreementError('Only a generated, unsigned agreement can receive a signed copy', 409);
   await repo.addEvent(id, 'Signed copy uploaded', userId, { method, name, bytes: file.size });
+  await syncCustomerSigned(a);
   return view(id);
 };
 
@@ -172,7 +181,8 @@ const recreateFromCancelled = async ({ id, userId }) => {
   if (a.status !== 'Cancelled') throw new AgreementError('Only a cancelled agreement can be recreated', 409);
   if (await repo.getLive(a.invoice_id, a.service_key)) throw new AgreementError('A live agreement already exists', 409);
   const t = await mustTemplate(a.service_key);
-  const row = await repo.insertDraft({ customerId: a.customer_id, leadId: a.lead_id, invoiceId: a.invoice_id, serviceKey: a.service_key, version: t.version, fields: a.fields, replacesId: a.id, userId });
+  const signToken = crypto.randomBytes(20).toString('hex');
+  const row = await repo.insertDraft({ customerId: a.customer_id, leadId: a.lead_id, invoiceId: a.invoice_id, serviceKey: a.service_key, version: t.version, fields: a.fields, replacesId: a.id, userId, signToken });
   await repo.addEvent(row.id, 'Draft created from cancelled agreement', userId, { replaces: a.id });
   return view(row.id);
 };
@@ -180,10 +190,13 @@ const recreateFromCancelled = async ({ id, userId }) => {
 const calibrationPdf = async (serviceKey) => calibration((await mustTemplate(serviceKey)).defaults || {});
 
 // For the lead drawer: the approved invoices (the button shows only if there is one) and what already exists.
-const eligible = async (leadId) => ({
-  invoices: await repo.approvedInvoicesForLead(leadId),
-  agreements: await repo.list({ leadId }),
-});
+const eligible = async (leadId) => {
+  if (!Number.isFinite(Number(leadId))) return { invoices: [], agreements: [] };
+  return {
+    invoices: await repo.approvedInvoicesForLead(leadId),
+    agreements: await repo.list({ leadId }),
+  };
+};
 
 const listFor = async (q) => (await repo.list(q)).map(clean);
 const history = async (id) => repo.events(id);
@@ -192,6 +205,102 @@ const history = async (id) => repo.events(id);
 const signedCheck = async ({ customerId, serviceKey }) => {
   const s = await repo.signedFor(customerId, serviceKey);
   return { signed: !!s, agreement_no: s?.agreement_no || null, signed_at: s?.signed_at || null };
+};
+
+// ---- Public client signing (token link, no login) ----
+
+const publicAgreement = async (token) => {
+  const a = await repo.getByToken(token);
+  if (!a) throw new AgreementError('This signing link is not valid', 404);
+  if (a.status === 'Draft') throw new AgreementError('This agreement has not been generated yet', 409);
+  if (a.status === 'Cancelled') throw new AgreementError('This agreement was cancelled', 409);
+  return a;
+};
+
+const signPageHtml = async (token) => {
+  const a = await publicAgreement(token);
+  const [customer, template] = await Promise.all([repo.getCustomer(a.customer_id), repo.getTemplate(a.service_key)]);
+  const info = {
+    token, agreementNo: a.agreement_no, serviceName: template?.name || a.service_key,
+    clientName: customer?.name || '', status: a.status,
+  };
+  // The client signs the consultant's scan of the bond paper — no scan, nothing to sign yet.
+  if (a.status === 'Generated' && !a.scan_name) return waitPage(info);
+  return signPage({ ...info, hasScan: !!a.scan_name });
+};
+
+const publicScan = async (token) => {
+  const a = await repo.getScanByToken(token);
+  if (!a || a.status !== 'Generated' || !a.scan_data) throw new AgreementError('Agreement scan not found', 404);
+  return { buffer: a.scan_data, name: a.scan_name, mime: a.scan_mime };
+};
+
+// View/download only — the token never allows any change.
+const publicSignedFile = async (token) => {
+  const a = await repo.getByToken(token);
+  if (!a || a.status !== 'Signed') throw new AgreementError('No signed copy yet', 404);
+  const f = await repo.getSignedFile(a.id);
+  if (!f || !f.signed_file_data) throw new AgreementError('No signed copy yet', 404);
+  return { buffer: f.signed_file_data, name: f.signed_file_name, mime: f.signed_file_mime };
+};
+
+// Consultant uploads the scan of the printed (unsigned) bond paper agreement.
+const uploadScan = async ({ id, file, userId }) => {
+  const a = await mustAgreement(id);
+  if (!rules.canUploadSigned(a)) throw new AgreementError('Only a generated, unsigned agreement can receive a scan', 409);
+  if (!file) throw new AgreementError('Attach the scanned agreement', 400);
+  const real = detectMime(file.buffer);
+  const bad = rules.validateSignedUpload({ method: 'Uploaded', mime: real, size: file.size });
+  if (bad) throw new AgreementError(bad, 400);
+  const name = String(file.originalname || 'scan').replace(/[^\w.\- ]/g, '_').slice(0, 120);
+  const ok = await repo.saveScan({ id, data: file.buffer, name, mime: real });
+  if (!ok) throw new AgreementError('Only a generated, unsigned agreement can receive a scan', 409);
+  await repo.addEvent(id, 'Bond paper scan uploaded', userId, { name, bytes: file.size });
+  return view(id);
+};
+
+const publicPdf = async (token) => {
+  const a = await repo.getPdfByToken(token);
+  if (!a || !a.pdf_data || a.status === 'Draft' || a.status === 'Cancelled') throw new AgreementError('Agreement not found', 404);
+  return { buffer: a.pdf_data, name: `${a.agreement_no}.pdf` };
+};
+
+const PDF_DATAURL_RE = /^data:application\/pdf[^,]*base64,[A-Za-z0-9+/=\s]+$/;
+const PNG_DATAURL_RE = /^data:image\/png;base64,[A-Za-z0-9+/=\s]+$/;
+
+// Client digitally signs the uploaded bond-paper scan in the browser; the finished
+// signed PDF comes back here and becomes the signed copy. The generated PDF stays locked.
+const clientSign = async ({ token, signedPdf, signerName, signature }) => {
+  const a = await publicAgreement(token);
+  if (a.status !== 'Generated') throw new AgreementError('This agreement is not waiting for a signature', 409);
+  if (!a.scan_name) throw new AgreementError('The agreement scan is not uploaded yet', 409);
+  const pdf64 = String(signedPdf || '');
+  if (!PDF_DATAURL_RE.test(pdf64) || pdf64.length > 22 * 1024 * 1024) throw new AgreementError('Signed PDF is missing or too large', 400);
+  const name = String(signerName || '').trim().replace(/\s+/g, ' ');
+  if (name.length < 2 || name.length > 120) throw new AgreementError('Enter your full name', 400);
+  const sig = PNG_DATAURL_RE.test(String(signature || '')) && String(signature).length < 4 * 1024 * 1024 ? String(signature) : null;
+  const pdfBuffer = Buffer.from(pdf64.slice(pdf64.indexOf(',') + 1), 'base64');
+  if (pdfBuffer.slice(0, 4).toString() !== '%PDF') throw new AgreementError('Signed file is not a valid PDF', 400);
+  const ok = await repo.markESigned({ id: a.id, agreementNo: a.agreement_no, signatureImage: sig, signerName: name, pdf: pdfBuffer });
+  if (!ok) throw new AgreementError('This agreement is not waiting for a signature', 409);
+  await repo.addEvent(a.id, 'Signed digitally by client on scanned agreement', null, { signer: name, via: 'link' });
+  await syncCustomerSigned(a, name);
+  return { agreement_no: a.agreement_no, status: 'Signed' };
+};
+
+const clientUpload = async ({ token, file }) => {
+  const a = await publicAgreement(token);
+  if (a.status !== 'Generated') throw new AgreementError('This agreement is not waiting for a signature', 409);
+  if (!file) throw new AgreementError('Attach the signed copy', 400);
+  const real = detectMime(file.buffer);
+  if (!real || !rules.SIGNED_MIME_TYPES.includes(real)) throw new AgreementError('The signed copy must be a PDF, JPG or PNG', 400);
+  if (!file.size || file.size > rules.MAX_SIGNED_FILE_BYTES) throw new AgreementError('The signed file is larger than 15 MB', 400);
+  const name = String(file.originalname || 'signed').replace(/[^\w.\- ]/g, '_').slice(0, 120);
+  const ok = await repo.markSigned({ id: a.id, method: 'Client Upload', data: file.buffer, name, mime: real, userId: null });
+  if (!ok) throw new AgreementError('This agreement is not waiting for a signature', 409);
+  await repo.addEvent(a.id, 'Signed copy uploaded by client', null, { name, bytes: file.size, via: 'link' });
+  await syncCustomerSigned(a);
+  return { agreement_no: a.agreement_no, status: 'Signed' };
 };
 
 const updateDefaults = async ({ serviceKey, defaults, userId }) => {
@@ -211,4 +320,5 @@ const updateDefaults = async ({ serviceKey, defaults, userId }) => {
 module.exports = {
   AgreementError, listServices, prefill, createDraft, view, updateDraft, previewPdf, generate, downloadPdf,
   uploadSigned, downloadSigned, cancel, recreateFromCancelled, calibrationPdf, eligible, listFor, history, signedCheck, updateDefaults,
+  signPageHtml, publicPdf, publicScan, publicSignedFile, uploadScan, clientSign, clientUpload,
 };

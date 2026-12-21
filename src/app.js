@@ -17,7 +17,7 @@ const { ensureTables } = require('./models/department.model');
 const app = express();
 
 app.use(cors());
-app.use(express.json({ limit: '4mb' }));
+app.use(express.json({ limit: '25mb' }));
 
 app.get('/api/csv/leads', verifyToken, leadController.exportCSV);
 

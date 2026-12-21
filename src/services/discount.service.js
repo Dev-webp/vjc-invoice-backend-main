@@ -385,7 +385,7 @@ const notifyDirectors = async (request) => {
   const to = testRecipient
     ? [testRecipient]
     : approvalRecipient
-      ? [approvalRecipient]
+      ? approvalRecipient.split(',').map((a) => a.trim()).filter(Boolean)
       : await repo.getChairmanEmails();
   if (to.length === 0) {
     await repo.logNotification({ requestId: request.id, recipient: null, kind: 'discount_requested_directors', status: 'Held', lastError: 'no chairman email' });

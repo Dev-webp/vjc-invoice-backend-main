@@ -4,6 +4,9 @@ const chromium = require("@sparticuz/chromium");
 const puppeteer = require("puppeteer-core");
 
 const getBrowserOptions = async () => {
+  if (process.platform !== "win32" && process.env.PUPPETEER_EXECUTABLE_PATH) {
+    return { args: ["--no-sandbox", "--disable-setuid-sandbox"], executablePath: process.env.PUPPETEER_EXECUTABLE_PATH };
+  }
   if (process.platform !== "win32") {
     return {
       args: chromium.args,
@@ -30,7 +33,33 @@ const getBrowserOptions = async () => {
   return { args: [], executablePath };
 };
 
+// Exact A4, no margins, fixed pages. `check` runs inside the page before printing and returns a list of problems;
+// if there are any, nothing is printed (used so that text that does not fit a page is never silently cut).
+const generateExactA4Pdf = async (html, check) => {
+  const browser = await puppeteer.launch({ ...(await getBrowserOptions()), headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(html, { waitUntil: "networkidle0" });
+    await page.evaluate(() => document.fonts.ready);
+    if (check) {
+      const problems = await page.evaluate(check);
+      if (problems && problems.length) {
+        const e = new Error("Agreement text does not fit the page: " + problems.join("; "));
+        e.code = "AGREEMENT_OVERFLOW";
+        throw e;
+      }
+    }
+    return Buffer.from(await page.pdf({
+      width: "210mm", height: "297mm", printBackground: true, preferCSSPageSize: true,
+      margin: { top: 0, right: 0, bottom: 0, left: 0 },
+    }));
+  } finally {
+    await browser.close();
+  }
+};
+
 const pdfService = {
+  generateExactA4Pdf,
   generatePdfFromHtml: async (html) => {
     try {
       console.log("========== PDF DEBUG START ==========");

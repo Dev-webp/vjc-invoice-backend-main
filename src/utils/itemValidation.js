@@ -31,16 +31,22 @@ const validateItemInput = (input = {}) => {
     errors.push('GST rate must be a whole number of basis points between 0 and 10000');
   }
 
-  // Additional fee amounts (no GST, no discount). Optional; default 0.
-  for (const [key, label] of [
-    ['addon_insurance', 'Insurance'],
-    ['addon_vendor_visa', 'Vendor/Visa fee'],
-    ['addon_dummy_tickets', 'Dummy tickets'],
-  ]) {
-    const v = input[key];
-    if (v === undefined || v === null || v === '') continue;
-    if (!Number.isFinite(Number(v))) errors.push(`${label} amount must be a number`);
-    else if (Number(v) < 0) errors.push(`${label} amount cannot be negative`);
+  // Additional fee items: any number per service. Labels must be unique within the service.
+  if (input.addons !== undefined && input.addons !== null) {
+    if (!Array.isArray(input.addons)) {
+      errors.push('Additional fee items must be a list');
+    } else {
+      const seen = new Set();
+      input.addons.forEach((a, i) => {
+        const label = String(a?.label ?? '').trim();
+        if (!label) errors.push(`Additional fee item ${i + 1} needs a name`);
+        else if (seen.has(label.toLowerCase())) errors.push(`Additional fee "${label}" is listed twice`);
+        else seen.add(label.toLowerCase());
+        const amount = Number(a?.amount ?? 0);
+        if (!Number.isFinite(amount)) errors.push(`${label || `Item ${i + 1}`} amount must be a number`);
+        else if (amount < 0) errors.push(`${label || `Item ${i + 1}`} amount cannot be negative`);
+      });
+    }
   }
 
   return errors;

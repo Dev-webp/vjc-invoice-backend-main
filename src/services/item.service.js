@@ -15,6 +15,8 @@ const itemService = {
 
   getAllItems: async (filters) => {
     const { rows: items, total } = await itemRepository.getAll(filters);
+    const addonMap = await itemRepository.getAddonsForItems(items.map((i) => i.id));
+    items.forEach((i) => { i.addons = addonMap[i.id] || []; });
     const stats = await itemRepository.getStats(filters.role, filters.userId);
     const page  = Number(filters.page)  || 1;
     const limit = Number(filters.limit) || 25;
@@ -25,6 +27,7 @@ const itemService = {
   getItemById: async (id) => {
     const item = await itemRepository.getById(id);
     if (!item) throw new Error('Item not found');
+    item.addons = (await itemRepository.getAddonsForItems([item.id]))[item.id] || [];
     return item;
   },
 
@@ -41,6 +44,8 @@ const itemService = {
 
     const item_id = await generateItemId();
     const item = await itemRepository.create({ ...normalized, item_id, created_by: actorId });
+    if (Array.isArray(data.addons)) await itemRepository.saveAddons(item.id, data.addons);
+    item.addons = (await itemRepository.getAddonsForItems([item.id]))[item.id] || [];
 
     await itemRepository.insertVersion(item.id, {
       version: 1,
@@ -70,6 +75,8 @@ const itemService = {
     const version = existing.version + (changedPricing.length ? 1 : 0);
 
     const item = await itemRepository.update(id, { ...merged, version });
+    if (Array.isArray(data.addons)) await itemRepository.saveAddons(id, data.addons);
+    item.addons = (await itemRepository.getAddonsForItems([id]))[id] || [];
 
     if (changedPricing.length) {
       await itemRepository.insertVersion(id, {

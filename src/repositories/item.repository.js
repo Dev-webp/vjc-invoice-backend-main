@@ -48,14 +48,12 @@ const itemRepository = {
       `INSERT INTO items
         (item_id, service_name, category, country, price, gst,
          duration, documents, description, status, created_by,
-         price_mode, gst_rate_bp, sac, effective_from, version, active,
-         addon_insurance, addon_vendor_visa, addon_dummy_tickets)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,1,TRUE,$16,$17,$18)
+         price_mode, gst_rate_bp, sac, effective_from, version, active)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,1,TRUE)
        RETURNING *`,
       [item_id, service_name, category, country,
        price, gst, duration, documents, description, status, created_by || null,
-       data.price_mode, data.gst_rate_bp, data.sac || null, data.effective_from || null,
-       data.addon_insurance || 0, data.addon_vendor_visa || 0, data.addon_dummy_tickets || 0]
+       data.price_mode, data.gst_rate_bp, data.sac || null, data.effective_from || null]
     );
     return result.rows[0];
   },
@@ -73,14 +71,12 @@ const itemRepository = {
         gst=$5, duration=$6, documents=$7, description=$8,
         status=$9, price_mode=$11, gst_rate_bp=$12, sac=$13,
         effective_from=$14, version=$15, updated_at=NOW(),
-        addon_insurance=$16, addon_vendor_visa=$17, addon_dummy_tickets=$18,
         active = ($9 = 'Active')
        WHERE id=$10 RETURNING *`,
       [service_name, category, country, price, gst,
        duration, documents, description, status, id,
        data.price_mode, data.gst_rate_bp, data.sac || null,
-       data.effective_from || null, data.version,
-       data.addon_insurance || 0, data.addon_vendor_visa || 0, data.addon_dummy_tickets || 0]
+       data.effective_from || null, data.version]
     );
     return result.rows[0];
   },
@@ -140,6 +136,61 @@ const mostSoldResult = await pool.query(`
   total_revenue: revenueResult.rows[0].total_revenue,
   most_sold: mostSoldResult.rows[0]?.service_type || "-",
 };
+  },
+  // Active Additional fee items for many services at once: { [itemId]: [{id,label,amount}] }
+  getAddonsForItems: async (itemIds) => {
+    const ids = (itemIds || []).map(Number).filter(Boolean);
+    const out = {};
+    if (!ids.length) return out;
+    const { rows } = await pool.query(
+      `SELECT id, item_id, label, amount FROM item_addons
+        WHERE active = TRUE AND item_id = ANY($1::int[])
+        ORDER BY sort_order, id`,
+      [ids]
+    );
+    for (const r of rows) {
+      (out[r.item_id] = out[r.item_id] || []).push({ id: r.id, label: r.label, amount: Number(r.amount) });
+    }
+    return out;
+  },
+
+  // Saves the full Additional fee list for one service in a single transaction.
+  // Rows with an id are updated, new rows are inserted, rows left out are deactivated.
+  saveAddons: async (itemId, addons) => {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const keptIds = [];
+      for (const [index, a] of (addons || []).entries()) {
+        const label = String(a.label).trim();
+        const amount = Number(a.amount || 0);
+        if (a.id) {
+          const r = await client.query(
+            `UPDATE item_addons SET label=$3, amount=$4, active=TRUE, sort_order=$5, updated_at=NOW()
+              WHERE id=$1 AND item_id=$2 RETURNING id`,
+            [a.id, itemId, label, amount, index]
+          );
+          if (r.rows[0]) { keptIds.push(r.rows[0].id); continue; }
+        }
+        const r = await client.query(
+          `INSERT INTO item_addons (item_id, label, amount, sort_order)
+           VALUES ($1,$2,$3,$4) RETURNING id`,
+          [itemId, label, amount, index]
+        );
+        keptIds.push(r.rows[0].id);
+      }
+      await client.query(
+        `UPDATE item_addons SET active = FALSE, updated_at = NOW()
+          WHERE item_id = $1 AND active = TRUE AND NOT (id = ANY($2::int[]))`,
+        [itemId, keptIds]
+      );
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
   },
 };
 

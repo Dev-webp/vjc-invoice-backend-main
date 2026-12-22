@@ -31,6 +31,18 @@ const validateItemInput = (input = {}) => {
     errors.push('GST rate must be a whole number of basis points between 0 and 10000');
   }
 
+  // Additional fee amounts (no GST, no discount). Optional; default 0.
+  for (const [key, label] of [
+    ['addon_insurance', 'Insurance'],
+    ['addon_vendor_visa', 'Vendor/Visa fee'],
+    ['addon_dummy_tickets', 'Dummy tickets'],
+  ]) {
+    const v = input[key];
+    if (v === undefined || v === null || v === '') continue;
+    if (!Number.isFinite(Number(v))) errors.push(`${label} amount must be a number`);
+    else if (Number(v) < 0) errors.push(`${label} amount cannot be negative`);
+  }
+
   return errors;
 };
 

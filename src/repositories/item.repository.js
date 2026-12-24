@@ -71,7 +71,7 @@ const itemRepository = {
         gst=$5, duration=$6, documents=$7, description=$8,
         status=$9, price_mode=$11, gst_rate_bp=$12, sac=$13,
         effective_from=$14, version=$15, updated_at=NOW(),
-        active = ($9 = 'Active')
+        active = (CAST($9 AS varchar) = 'Active')
        WHERE id=$10 RETURNING *`,
       [service_name, category, country, price, gst,
        duration, documents, description, status, id,

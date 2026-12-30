@@ -46,9 +46,27 @@ module.exports = {
   }),
   clientSign: wrap(async (req, res) => ok(res, await svc.clientSign({ token: req.params.token, signedPdf: req.body?.signed_pdf, signerName: req.body?.signer_name, signature: req.body?.signature }))),
   clientUpload: wrap(async (req, res) => ok(res, await svc.clientUpload({ token: req.params.token, file: req.file }))),
-  services: wrap(async (req, res) => ok(res, { services: await svc.listServices() })),
-  prefill: wrap(async (req, res) => ok(res, await svc.prefill(Number(req.query.invoice_id), String(req.query.service_key || '')))),
-  create: wrap(async (req, res) => ok(res, await svc.createDraft({ invoiceId: Number(req.body.invoice_id), serviceKey: String(req.body.service_key || ''), edits: req.body.fields || {}, userId: uid(req) }))),
+  services: wrap(async (req, res) => {
+    const services = req.query.invoice_id
+      ? await svc.servicesForInvoice(Number(req.query.invoice_id))
+      : await svc.listServices();
+    return ok(res, { services });
+  }),
+  prefill: wrap(async (req, res) => ok(res, await svc.prefill(
+    Number(req.query.invoice_id),
+    String(req.query.service_key || ''),
+    req.query.applicant_index === undefined ? null : Number(req.query.applicant_index),
+    req.query.service_line_key === undefined ? null : String(req.query.service_line_key),
+    req.query.list_only === 'true',
+  ))),
+  create: wrap(async (req, res) => ok(res, await svc.createDraft({
+    invoiceId: Number(req.body.invoice_id),
+    serviceKey: String(req.body.service_key || ''),
+    applicantIndex: Number(req.body.applicant_index ?? 0),
+    serviceLineKey: String(req.body.service_line_key || 'primary'),
+    edits: req.body.fields || {},
+    userId: uid(req),
+  }))),
   get: wrap(async (req, res) => ok(res, await svc.view(Number(req.params.id)))),
   update: wrap(async (req, res) => ok(res, await svc.updateDraft({ id: Number(req.params.id), edits: req.body.fields || {}, userId: uid(req) }))),
   preview: wrap(async (req, res) => sendFile(res, await svc.previewPdf(Number(req.params.id)), 'preview.pdf', 'application/pdf')),

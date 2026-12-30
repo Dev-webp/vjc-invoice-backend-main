@@ -91,7 +91,7 @@ create: async (req, res) => {
     try {
       const itemData = req.user?.role === 'chairman'
         ? req.body
-        : { ...req.body, status: 'Active' };
+        : { ...req.body, status: 'Active', agreement_service_key: null };
       const item = await itemService.createItem(itemData, req.user?.id);
       res.json({ success: true, item });  // ✅ ఈ line missing ఉంది!
     } catch (err) {
@@ -100,7 +100,9 @@ create: async (req, res) => {
   },
   update: async (req, res) => {
     try {
-      const item = await itemService.updateItem(req.params.id, req.body, req.user?.id);
+      const itemData = { ...req.body };
+      if (req.user?.role !== 'chairman') delete itemData.agreement_service_key;
+      const item = await itemService.updateItem(req.params.id, itemData, req.user?.id);
       res.json({ success: true, item });
     } catch (err) {
       res.status(400).json({ success: false, message: err.message });

@@ -161,7 +161,11 @@ test('approved discount invoice calculates taxable add-ons and no-GST expenses',
         quantity: 2, unit_price_paise: 25000, amount_paise: 50000,
       },
     ],
-    pax: [{ name: 'Test 2' }],
+    pax: [
+      { name: 'Test 2' },
+      { name: 'Spouse 1' },
+      { name: 'Spouse 2' },
+    ],
     additional_services: [{ description: 'Translation', amount_paise: 10000 }],
     pass_through_expenses: [{ description: 'VFS', amount_paise: 5000 }],
   };
@@ -169,6 +173,9 @@ test('approved discount invoice calculates taxable add-ons and no-GST expenses',
     query: async (sql) => {
       if (sql.includes('SELECT id, lead_id FROM customers')) return { rows: [{ id: 9, lead_id: 12 }] };
       if (sql.includes('FROM discount_requests')) return { rows: [request] };
+      if (sql.includes('SELECT id, agreement_service_key FROM items')) {
+        return { rows: [{ id: 3, agreement_service_key: 'GOC' }, { id: 4, agreement_service_key: 'VISA_GENERAL' }] };
+      }
       if (sql.includes('SELECT name FROM users')) return { rows: [{ name: 'Consultant' }] };
       throw new Error(`Unexpected query: ${sql}`);
     },
@@ -206,17 +213,21 @@ test('approved discount invoice calculates taxable add-ons and no-GST expenses',
     paid_amount: 0,
     items: [
       {
-        item_id: 3, description: 'Visa Service', applicant_type: 'Main Applicant',
+        line_key: 'primary', item_id: 3, description: 'Visa Service', applicant_type: 'Main Applicant',
         quantity: 1, unit_price: 1000, amount: 1000, taxable: true,
       },
       {
-        item_id: 4, description: 'Spouse Service', applicant_type: 'Spouse',
+        line_key: 'spouse-service', item_id: 4, description: 'Spouse Service', applicant_type: 'Spouse',
         quantity: 2, unit_price: 250, amount: 500, taxable: true,
       },
       { description: 'Translation', amount: 100, taxable: true },
       { description: 'VFS', amount: 50, taxable: false },
     ],
-    pax: [{ name: 'Test 2' }],
+    pax: [
+      { name: 'Test 2', email: 'main@example.com', applicant_type: 'Main Applicant', service_line_keys: ['primary'] },
+      { name: 'Spouse 1', email: 'spouse1@example.com', applicant_type: 'Spouse', service_line_keys: ['spouse-service'] },
+      { name: 'Spouse 2', email: 'spouse2@example.com', applicant_type: 'Spouse', service_line_keys: ['spouse-service'] },
+    ],
     discount_request_id: 21,
   }, { id: 7, role: 'consultant' });
 
@@ -227,6 +238,7 @@ test('approved discount invoice calculates taxable add-ons and no-GST expenses',
   assert.equal(createdInvoice.balance_amount, 1820);
   assert.equal(createdInvoice.price_snapshot.additional_taxable_paise, 60000);
   assert.equal(createdInvoice.price_snapshot.pass_through_paise, 5000);
+  assert.deepEqual(createdInvoice.items.slice(0, 2).map((item) => item.agreement_service_key), ['GOC', 'VISA_GENERAL']);
 });
 
 test('inclusive discount invoice keeps pass-through expenses outside GST', async (t) => {
@@ -251,7 +263,11 @@ test('inclusive discount invoice keeps pass-through expenses outside GST', async
         quantity: 2, unit_price_paise: 25000, amount_paise: 50000,
       },
     ],
-    pax: [],
+    pax: [
+      { name: 'Test 2' },
+      { name: 'Spouse 1' },
+      { name: 'Spouse 2' },
+    ],
     additional_services: [{ description: 'Translation', amount_paise: 10000 }],
     pass_through_expenses: [{ description: 'VFS', amount_paise: 5000 }],
   };
@@ -259,6 +275,9 @@ test('inclusive discount invoice keeps pass-through expenses outside GST', async
     query: async (sql) => {
       if (sql.includes('SELECT id, lead_id FROM customers')) return { rows: [{ id: 9, lead_id: 12 }] };
       if (sql.includes('FROM discount_requests')) return { rows: [request] };
+      if (sql.includes('SELECT id, agreement_service_key FROM items')) {
+        return { rows: [{ id: 3, agreement_service_key: 'GOC' }, { id: 4, agreement_service_key: 'VISA_GENERAL' }] };
+      }
       if (sql.includes('SELECT name FROM users')) return { rows: [{ name: 'Consultant' }] };
       throw new Error(`Unexpected query: ${sql}`);
     },
@@ -288,17 +307,21 @@ test('inclusive discount invoice keeps pass-through expenses outside GST', async
     paid_amount: 0,
     items: [
       {
-        item_id: 3, description: 'Visa Service', applicant_type: 'Main Applicant',
+        line_key: 'primary', item_id: 3, description: 'Visa Service', applicant_type: 'Main Applicant',
         quantity: 1, unit_price: 1000, amount: 1000, taxable: true,
       },
       {
-        item_id: 4, description: 'Spouse Service', applicant_type: 'Spouse',
+        line_key: 'spouse-service', item_id: 4, description: 'Spouse Service', applicant_type: 'Spouse',
         quantity: 2, unit_price: 250, amount: 500, taxable: true,
       },
       { description: 'Translation', amount: 100, taxable: true },
       { description: 'VFS', amount: 50, taxable: false },
     ],
-    pax: [],
+    pax: [
+      { name: 'Test 2', email: 'main@example.com', applicant_type: 'Main Applicant', service_line_keys: ['primary'] },
+      { name: 'Spouse 1', email: 'spouse1@example.com', applicant_type: 'Spouse', service_line_keys: ['spouse-service'] },
+      { name: 'Spouse 2', email: 'spouse2@example.com', applicant_type: 'Spouse', service_line_keys: ['spouse-service'] },
+    ],
     discount_request_id: 21,
   }, { id: 7, role: 'consultant' });
 
@@ -307,6 +330,7 @@ test('inclusive discount invoice keeps pass-through expenses outside GST', async
   assert.equal(createdInvoice.tax_amount, 228.82);
   assert.equal(createdInvoice.grand_total, 1550);
   assert.equal(createdInvoice.price_snapshot.pass_through_paise, 5000);
+  assert.deepEqual(createdInvoice.items.slice(0, 2).map((item) => item.agreement_service_key), ['GOC', 'VISA_GENERAL']);
 });
 
 test('approved discount invoice rejects add-on lines changed after the request', async (t) => {
@@ -359,5 +383,54 @@ test('approved discount invoice rejects add-on lines changed after the request',
     pax: [],
     discount_request_id: 21,
   }, { id: 7, role: 'consultant' }), /must match the approved discount request/);
+  assert.equal(createCalled, false);
+});
+
+test('invoice creation rejects incomplete applicant/service assignments on the server', async (t) => {
+  let createCalled = false;
+  const pool = {
+    query: async (sql) => {
+      if (sql.includes('SELECT id, lead_id FROM customers')) return { rows: [{ id: 9, lead_id: 12 }] };
+      throw new Error(`Unexpected query: ${sql}`);
+    },
+  };
+  const service = loadWithMocks(t, '../src/services/invoice.service', [
+    ['../src/repositories/invoice.repository', {
+      create: async () => { createCalled = true; return { id: 31 }; },
+    }],
+    ['../src/models/invoice', {
+      generateInvoiceNumber: async () => 'INV999',
+      generateToken: () => 'chairman-token',
+    }],
+    ['../src/services/email.service', { sendChairmanApprovalMail: async () => {} }],
+    ['../src/config/db', pool],
+  ]);
+
+  await assert.rejects(service.createInvoice({
+    customer_id: 9,
+    customer_name: 'Primary Client',
+    customer_email: 'main@example.com',
+    lead_id: 12,
+    created_by: 7,
+    invoice_type: 'Excluding Tax',
+    total_amount: 1000,
+    discount: 0,
+    tax_percent: 18,
+    paid_amount: 0,
+    items: [{
+      line_key: 'primary',
+      item_id: 3,
+      description: 'Visa service',
+      applicant_type: 'Main Applicant',
+      quantity: 1,
+      amount: 1000,
+    }],
+    pax: [{
+      name: 'Primary Client',
+      email: 'main@example.com',
+      applicant_type: 'Main Applicant',
+      service_line_keys: [],
+    }],
+  }, { id: 7, role: 'consultant' }), /Applicant\/service allocation is incomplete/);
   assert.equal(createCalled, false);
 });

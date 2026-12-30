@@ -7,6 +7,8 @@ CREATE TABLE IF NOT EXISTS invoices (
   customer_name TEXT,
   items JSONB,
   invoice_date DATE,
+  paid_date DATE,
+  payment_date DATE,
   subtotal NUMERIC(14,2) DEFAULT 0,
   tax_percent NUMERIC(6,2) DEFAULT 0,
   tax_type TEXT,
@@ -31,6 +33,7 @@ CREATE TABLE IF NOT EXISTS payments (
   invoice_id TEXT,
   amount_due NUMERIC(14,2) DEFAULT 0,
   amount_received NUMERIC(14,2) DEFAULT 0,
+  paid_date DATE,
   status TEXT,
   created_by INTEGER,
   updated_at TIMESTAMPTZ DEFAULT NOW()

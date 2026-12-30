@@ -6,6 +6,7 @@ if (!process.env.PUPPETEER_EXECUTABLE_PATH && process.platform !== 'win32') proc
 
 const svc = require('../src/services/agreementDoc.service');
 const pool = require('../src/config/db');
+const agreementRepo = require('../src/repositories/agreement.repository');
 const PDF = Buffer.from('%PDF-1.4 signed scan');
 const full = (over = {}) => ({
   father_name: 'Test Father', date_of_birth: '1996-10-09', occupation: 'Engineer', passport_number: 'X0000000',
@@ -17,10 +18,63 @@ test('agreement life cycle', async (t) => {
   // Start clean, but never on anything that is not clearly a test database.
   const dbName = (await pool.query('SELECT current_database() AS d')).rows[0].d;
   assert.match(dbName, /test/i, `refusing to reset agreement tables in database "${dbName}"`);
+  const invoiceRow = (await pool.query('SELECT items, item_id FROM invoices WHERE id=1')).rows[0];
+  const invoiceItems = Array.isArray(invoiceRow?.items)
+    ? invoiceRow.items
+    : JSON.parse(invoiceRow?.items || '[]');
+  const itemIds = [...new Set([
+    ...invoiceItems.map((item) => Number(item?.item_id)).filter((id) => Number.isSafeInteger(id) && id > 0),
+    Number(invoiceRow?.item_id),
+  ].filter((id) => Number.isSafeInteger(id) && id > 0))];
+  if (itemIds.length) {
+    await pool.query('UPDATE items SET agreement_service_key=$1 WHERE id=ANY($2::int[])', ['GOC', itemIds]);
+  }
   await pool.query('TRUNCATE agreement_events, agreements RESTART IDENTITY');
   await pool.query(`UPDATE agreement_templates SET defaults='{"blocked_account_text":"Rs 14 - 15 lac","refund_days_text":"45-60 Working days","print_offset_x_mm":0,"print_offset_y_mm":0}'`);
   await pool.query('ALTER SEQUENCE agreement_no_seq RESTART');
   await pool.query(`UPDATE customers SET father_name=NULL, passport_number=NULL`);
+  await t.test('invoice paid_date and payment_date columns are used when present', async () => {
+    for (const [column, invoiceNumber, date] of [
+      ['paid_date', `TEST-INVOICE-PAID-${Date.now()}`, '2026-12-19'],
+      ['payment_date', `TEST-INVOICE-PAYMENT-${Date.now()}`, '2026-12-20'],
+    ]) {
+      const invoiceResult = await pool.query(
+        `INSERT INTO invoices (invoice_number, status, paid_amount, ${column})
+         VALUES ($1, 'Pending', 100, $2) RETURNING id`,
+        [invoiceNumber, date],
+      );
+      const invoiceId = invoiceResult.rows[0].id;
+      try {
+        const invoice = await agreementRepo.getInvoice(invoiceId);
+        assert.equal(new Date(invoice.verified_paid_date).toISOString().slice(0, 10), date);
+      } finally {
+        await pool.query('DELETE FROM invoices WHERE id = $1', [invoiceId]);
+      }
+    }
+  });
+  await t.test('legacy paid invoice records provide their payment date', async () => {
+    const invoiceNumber = `TEST-PAID-DATE-${Date.now()}`;
+    const paymentNo = `TEST-PAY-${Date.now()}`;
+    const invoiceResult = await pool.query(
+      `INSERT INTO invoices (invoice_number, status, paid_amount)
+       VALUES ($1, 'Pending', 100) RETURNING id`,
+      [invoiceNumber],
+    );
+    const invoiceId = invoiceResult.rows[0].id;
+    try {
+      await pool.query(
+        `INSERT INTO payments
+           (payment_no, invoice_id, customer_id, customer_name, amount_due, amount_received, status, paid_date)
+         VALUES ($1, $2, 'TEST', 'Agreement payment test', 100, 100, 'Paid', '2026-12-20')`,
+        [paymentNo, String(invoiceId)],
+      );
+      const invoice = await agreementRepo.getInvoice(invoiceId);
+      assert.equal(new Date(invoice.verified_paid_date).toISOString().slice(0, 10), '2026-12-20');
+    } finally {
+      await pool.query('DELETE FROM payments WHERE payment_no = $1', [paymentNo]);
+      await pool.query('DELETE FROM invoices WHERE id = $1', [invoiceId]);
+    }
+  });
   let id;
   await t.test('only an approved invoice can start an agreement', async () => {
     await rejects(svc.createDraft({ invoiceId: 2, serviceKey: 'GOC', userId: 1 }), /approved/);

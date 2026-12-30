@@ -1,0 +1,32 @@
+◇ injected env (40) from .env // tip: ◈ encrypted .env [www.dotenvx.com]
+◇ injected env (0) from .env // tip: ⌁ auth for agents [www.vestauth.com]
+Server running on port 5000
+PostgreSQL Connected Successfully!
+payments table ready
+✅ recurring_invoices table ready
+✅ expenses table ready
+✅ users table ready
+✅ All tables ready
+✅ Email Ready! (Chairman approval — vjcmani)
+✅ Email Ready! (Invoice — vjcinvoice)
+✅ Email Ready! (Agreement — vjcagreements)
+✅ Email Ready! (Payment — vjcpaymentreceived)
+✅ Email Ready! (Proforma — vjcproformainvoice)
+INSERT DEBUG: {
+  invoice_number: 'INV074',
+  customer_id: 77,
+  customer_name: 'test 2',
+  created_by: 69
+}
+========== PDF DEBUG START ==========
+Node Version: v24.14.0
+Executable Path: C:\Program Files\Google\Chrome\Application\chrome.exe
+Chromium Args: []
+Browser launched successfully
+New page created
+HTML loaded
+PDF generated successfully
+========== PDF DEBUG END ==========
+Browser closed
+✅ Chairman mail sent!
+✅ Client mail sent!

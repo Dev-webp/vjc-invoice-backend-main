@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS agreements (
   lead_id           INTEGER,
   invoice_id        INTEGER NOT NULL,
   service_key       TEXT NOT NULL REFERENCES agreement_templates(service_key),
+  applicant_index   INTEGER NOT NULL DEFAULT 0 CHECK (applicant_index >= 0),
+  service_line_key  TEXT NOT NULL DEFAULT 'primary',
   template_version  INTEGER NOT NULL,
   status            TEXT NOT NULL DEFAULT 'Draft'
                     CHECK (status IN ('Draft','Generated','Signed','Cancelled')),
@@ -58,9 +60,9 @@ CREATE TABLE IF NOT EXISTS agreements (
   updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- One live agreement per invoice and service (a cancelled one does not count).
+-- One live agreement per invoice, service, applicant and assigned invoice line.
 CREATE UNIQUE INDEX IF NOT EXISTS agreements_one_live_uidx
-  ON agreements (invoice_id, service_key) WHERE status <> 'Cancelled';
+  ON agreements (invoice_id, service_key, applicant_index, service_line_key) WHERE status <> 'Cancelled';
 CREATE INDEX IF NOT EXISTS agreements_customer_idx ON agreements (customer_id);
 CREATE INDEX IF NOT EXISTS agreements_lead_idx ON agreements (lead_id);
 

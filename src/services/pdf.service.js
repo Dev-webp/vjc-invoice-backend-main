@@ -35,12 +35,14 @@ const getBrowserOptions = async () => {
 
 // Exact A4, no margins, fixed pages. `check` runs inside the page before printing and returns a list of problems;
 // if there are any, nothing is printed (used so that text that does not fit a page is never silently cut).
-const generateExactA4Pdf = async (html, check) => {
+// `measure` runs after `check` and its return value is handed back as `measurements` (e.g. signature zones).
+const generateExactA4Pdf = async (html, { prepare, check, measure } = {}) => {
   const browser = await puppeteer.launch({ ...(await getBrowserOptions()), headless: true });
   try {
     const page = await browser.newPage();
-    await page.setContent(html, { waitUntil: "networkidle0" });
+    await page.setContent(html, { waitUntil: "load" });
     await page.evaluate(() => document.fonts.ready);
+    if (prepare) await page.evaluate(prepare);
     if (check) {
       const problems = await page.evaluate(check);
       if (problems && problems.length) {
@@ -49,10 +51,12 @@ const generateExactA4Pdf = async (html, check) => {
         throw e;
       }
     }
-    return Buffer.from(await page.pdf({
+    const measurements = measure ? await page.evaluate(measure) : null;
+    const pdf = Buffer.from(await page.pdf({
       width: "210mm", height: "297mm", printBackground: true, preferCSSPageSize: true,
       margin: { top: 0, right: 0, bottom: 0, left: 0 },
     }));
+    return { pdf, measurements };
   } finally {
     await browser.close();
   }

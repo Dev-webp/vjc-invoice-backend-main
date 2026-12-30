@@ -48,12 +48,13 @@ const itemRepository = {
       `INSERT INTO items
         (item_id, service_name, category, country, price, gst,
          duration, documents, description, status, created_by,
-         price_mode, gst_rate_bp, sac, effective_from, version, active)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,1,TRUE)
+         price_mode, gst_rate_bp, sac, effective_from, version, active, agreement_service_key)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,1,TRUE,$16)
        RETURNING *`,
       [item_id, service_name, category, country,
        price, gst, duration, documents, description, status, created_by || null,
-       data.price_mode, data.gst_rate_bp, data.sac || null, data.effective_from || null]
+       data.price_mode, data.gst_rate_bp, data.sac || null, data.effective_from || null,
+       data.agreement_service_key || null]
     );
     return result.rows[0];
   },
@@ -71,12 +72,12 @@ const itemRepository = {
         gst=$5, duration=$6, documents=$7, description=$8,
         status=$9, price_mode=$11, gst_rate_bp=$12, sac=$13,
         effective_from=$14, version=$15, updated_at=NOW(),
-        active = ($9 = 'Active')
+        active = ($9 = 'Active'), agreement_service_key=$16
        WHERE id=$10 RETURNING *`,
       [service_name, category, country, price, gst,
        duration, documents, description, status, id,
        data.price_mode, data.gst_rate_bp, data.sac || null,
-       data.effective_from || null, data.version]
+       data.effective_from || null, data.version, data.agreement_service_key || null]
     );
     return result.rows[0];
   },

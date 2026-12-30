@@ -4,6 +4,9 @@ const emailService = require('./email.service');
 const { priceExclusive, priceInclusive, toPaise, PRICE_MODES } = require('../utils/pricing');
 const { checkApprovalForInvoice, canCreateApprovedDiscountInvoice } = require('../utils/discountRules');
 const { customerGateErrors } = require('../utils/customerGate');
+const { normalizeInvoiceAllocation } = require('../utils/applicantAllocations');
+const agreementServiceMapping = require('../utils/agreementServiceMapping');
+const agreementRepository = require('../repositories/agreement.repository');
 
 const pool = require('../config/db');
 
@@ -234,6 +237,23 @@ const invoiceService = {
       pricing.price_snapshot.discount_request_id = discountRequestId;
       pricing.price_snapshot.approved_expires_at = rows[0].expires_at;
     }
+
+    const allocation = normalizeInvoiceAllocation({
+      items: data.items,
+      pax: data.pax,
+      customerName: data.customer_name,
+      customerEmail: data.customer_email,
+    });
+    if (allocation.problems.length) {
+      throw new Error(`Applicant/service allocation is incomplete: ${allocation.problems.join(' ')}`);
+    }
+    const itemIds = agreementServiceMapping.itemIds(allocation.items);
+    const mappings = await agreementRepository.getAgreementTemplateMappings(itemIds);
+    data = {
+      ...data,
+      items: agreementServiceMapping.snapshot(allocation.items, mappings),
+      pax: allocation.applicants,
+    };
 
     let invoice;
     try {
@@ -526,7 +546,7 @@ const invoiceService = {
         customer_address: cust.address
           ? `${cust.address}${cust.city ? ', ' + cust.city : ''}${cust.state ? ', ' + cust.state : ''}`
           : '',
-        service_type: cust.service_type || approved.service_type,
+        service_type: approved.service_type || cust.service_type,
         total_amount: approved.total_amount,
         paid_amount: approved.paid_amount,
         balance_amount: approved.balance_amount,
@@ -658,24 +678,67 @@ const invoiceService = {
 
     const invoice = await invoiceRepository.getById(invoiceId);
     if (!invoice) throw new Error('Invoice not found');
-    if (invoice.status !== 'Approved') {
-      throw new Error('Only an approved invoice can be sent to Ops');
+    if (!['Approved', 'Paid'].includes(invoice.status)) {
+      throw new Error('Only an approved or paid invoice can be sent to Ops');
     }
     if (invoice.sent_to_ops) {
       throw new Error('This invoice has already been sent to Ops');
     }
 
+    let invoiceItems = invoice.items || [];
+    if (typeof invoiceItems === 'string') {
+      try {
+        invoiceItems = JSON.parse(invoiceItems);
+      } catch {
+        throw new Error('Invoice service lines are invalid; cannot verify its agreement mapping');
+      }
+    }
+    if (!Array.isArray(invoiceItems)) {
+      throw new Error('Invoice service lines are invalid; cannot verify its agreement mapping');
+    }
+    const hasItemLines = invoiceItems.some((item) => item?.item_id != null);
+    const mappingLines = !hasItemLines && invoice.item_id != null
+      ? [...invoiceItems, { item_id: invoice.item_id }]
+      : invoiceItems;
+    const mappingRows = await agreementRepository.getAgreementTemplateMappings(
+      agreementServiceMapping.itemIds(mappingLines),
+    );
+    const mappedItems = agreementServiceMapping.hydrateLegacy(mappingLines, mappingRows);
+    const mappedServiceKeys = new Set(
+      mappedItems.map((item) => String(item?.agreement_service_key || '').trim()).filter(Boolean),
+    );
+    if (!mappedServiceKeys.size) {
+      throw new Error('Map this invoice’s service lines to agreement templates before sending it to Ops');
+    }
+
     const custRes = await pool.query(
-      `SELECT phone, service_type, agreement_generated, agreement_signed FROM customers WHERE id = $1`,
+      `SELECT phone, service_type FROM customers WHERE id = $1`,
       [invoice.customer_id]
     );
     const cust = custRes.rows[0];
-    if (!cust || !cust.agreement_generated) {
-      throw new Error('Agreement not yet generated for this customer — cannot send to Ops yet');
-    }
-    // NEW — client must have digitally signed the agreement before this can be sent to Ops
-    if (!cust.agreement_signed) {
+    if (!cust) throw new Error('Customer not found');
+
+    const signedAgreements = await agreementRepository.signedForInvoice(invoiceId);
+    if (!signedAgreements.length) {
       throw new Error('Agreement not signed by the client yet — cannot send to Ops');
+    }
+    if (signedAgreements.some((agreement) => !mappedServiceKeys.has(agreement.service_key))) {
+      throw new Error('This invoice has signed agreements for services that do not match its mapped invoice lines. Review them before sending to Ops');
+    }
+    const matchingAgreements = signedAgreements.filter((agreement) => mappedServiceKeys.has(agreement.service_key));
+    if (!matchingAgreements.length) {
+      throw new Error('A signed agreement matching this invoice’s mapped service lines is required before sending to Ops');
+    }
+
+    const opsBaseUrl = String(process.env.OPS_PORTAL_API_URL || '').trim().replace(/\/+$/, '');
+    const opsKey = String(process.env.OPS_INTERNAL_API_KEY || '').trim();
+    if (!opsBaseUrl || !opsKey) {
+      throw new Error('Ops Portal integration is not configured. Set OPS_PORTAL_API_URL and OPS_INTERNAL_API_KEY.');
+    }
+    try {
+      new URL(opsBaseUrl);
+    } catch {
+      throw new Error('OPS_PORTAL_API_URL must be an absolute URL');
     }
 
     // The counselor who created this invoice — Ops Portal matches this
@@ -689,6 +752,9 @@ const invoiceService = {
 
     const outstanding = Number(invoice.balance_amount || 0);
     const paymentStatus = outstanding <= 0 ? 'Paid' : (Number(invoice.paid_amount || 0) > 0 ? 'Partial' : 'Pending');
+    const publicBaseUrl = String(process.env.INVOICE_APP_PUBLIC_URL || 'https://invoice.vjcoverseas.com')
+      .trim().replace(/\/+$/, '').replace(/\/api$/, '');
+    const agreementToken = matchingAgreements[0].sign_token;
 
     const payload = {
       student_name: invoice.customer_name,
@@ -700,15 +766,26 @@ const invoiceService = {
       paid_amount: invoice.paid_amount,
       outstanding_amount: outstanding,
       payment_status: paymentStatus,
-      agreement_pdf_url: `${process.env.INVOICE_APP_PUBLIC_URL || 'https://invoice.vjcoverseas.com'}/api/invoices/agreement-pdf-by-token/${invoice.chairman_token}`,
+      agreement_pdf_url: `${publicBaseUrl}/api/agreements/public/${agreementToken}/signed-file`,
       created_by_email: creatorEmail,
     };
 
-    await axios.post(
-      `${process.env.OPS_PORTAL_API_URL}/api/leads/from-invoice`,
-      payload,
-      { headers: { 'x-internal-key': process.env.OPS_INTERNAL_API_KEY } }
-    );
+    try {
+      await axios.post(
+        `${opsBaseUrl}/api/leads/from-invoice`,
+        payload,
+        { headers: { 'x-internal-key': opsKey }, timeout: 15000 }
+      );
+    } catch (error) {
+      if (error.response) {
+        const detail = typeof error.response.data?.message === 'string' ? `: ${error.response.data.message}` : '';
+        throw new Error(`Ops Portal rejected the invoice (HTTP ${error.response.status})${detail}`);
+      }
+      if (error.code === 'ECONNREFUSED' || error.code === 'ENOTFOUND' || error.code === 'ETIMEDOUT') {
+        throw new Error(`Could not connect to Ops Portal (${error.code}). Check OPS_PORTAL_API_URL and network access.`);
+      }
+      throw new Error(`Failed to send invoice to Ops Portal: ${error.message}`);
+    }
 
     await pool.query(
       `UPDATE invoices SET sent_to_ops = true, sent_to_ops_at = NOW() WHERE id = $1`,

@@ -1,11 +1,13 @@
-// Service agreements (Germany Opportunity Card etc.). Draft -> Generated (locked) -> Signed, or Cancelled.
+// Digital service agreements. Draft -> Generated (locked) -> Signed, or Cancelled.
 const crypto = require('crypto');
 const repo = require('../repositories/agreement.repository');
 const rules = require('../utils/agreementRules');
 const F = require('../utils/agreementFields');
 const { render, calibration, TEMPLATES } = require('../agreements');
-const { signPage, waitPage } = require('../agreements/signPage');
+const { signPage } = require('../agreements/signPage');
 const { listBranches } = require('../agreements/branches');
+const { buildInvoiceAllocation } = require('../utils/applicantAllocations');
+const agreementServiceMapping = require('../utils/agreementServiceMapping');
 
 class AgreementError extends Error {
   constructor(message, status = 400, extra = {}) { super(message); this.status = status; Object.assign(this, extra); }
@@ -19,7 +21,9 @@ const mustTemplate = async (key) => {
 const mustInvoice = async (id) => {
   const inv = await repo.getInvoice(id);
   if (!inv) throw new AgreementError('Invoice not found', 404);
-  if (inv.status !== 'Approved') throw new AgreementError('The invoice must be approved before an agreement can be created', 409);
+  if (!['Approved', 'Paid'].includes(String(inv.status))) {
+    throw new AgreementError('The invoice must be approved before an agreement can be created', 409);
+  }
   return inv;
 };
 const mustAgreement = async (id) => {
@@ -29,56 +33,206 @@ const mustAgreement = async (id) => {
 };
 const clean = (a) => a; // metadata only: the PDF and the signed file are never in this object
 
-const paidDateOf = (inv) => (inv.invoice_date ? String(inv.invoice_date).slice(0, 10) : null);
+const paidDateOf = (inv) => (inv.verified_paid_date ? String(inv.verified_paid_date).slice(0, 10) : null);
 
-const draftFor = async (inv, template) => {
+const invoiceAllocation = async (inv) => {
+  const customer = await repo.getCustomer(inv.customer_id);
+  try {
+    const invoiceItems = Array.isArray(inv.items) ? inv.items : (() => {
+      try { return JSON.parse(inv.items || '[]'); } catch { return []; }
+    })();
+    const legacyItems = invoiceItems.filter((item) => item?.item_id != null
+      && !Object.prototype.hasOwnProperty.call(item, 'agreement_service_key'));
+    const hasServiceItem = invoiceItems.some((item) => item?.item_id != null);
+    const legacyInvoiceItem = !hasServiceItem && inv.item_id != null ? [{ item_id: inv.item_id }] : [];
+    const itemIds = agreementServiceMapping.itemIds([...legacyItems, ...legacyInvoiceItem]);
+    const mappings = itemIds.length ? await repo.getAgreementTemplateMappings(itemIds) : [];
+    const invoiceItemId = Number(inv.item_id);
+    const mappedInvoice = {
+      ...inv,
+      items: agreementServiceMapping.hydrateLegacy(invoiceItems, mappings),
+      agreement_service_key: mappings.find((item) => Number(item.id) === invoiceItemId)?.agreement_service_key || null,
+    };
+    return buildInvoiceAllocation(mappedInvoice, { customerName: customer?.name, customerEmail: customer?.email });
+  } catch (e) {
+    if (e instanceof AgreementError) throw e;
+    if (e.code === '42703' && String(e.message).includes('agreement_service_key')) {
+      throw new AgreementError('Agreement service mapping is not installed. Apply sql/2026-12-30_item_agreement_template_mapping.sql first.', 503);
+    }
+    throw new AgreementError(e.message, 409, { problems: e.problems || [] });
+  }
+};
+
+const draftFor = async (inv, template, allocation) => {
   const [customer, lead] = await Promise.all([repo.getCustomer(inv.customer_id), repo.getLead(inv.lead_id)]);
   if (!customer) throw new AgreementError('Customer not found', 404);
-  return { customer, lead, fields: F.buildDraftFields({ customer, lead: lead || {}, invoice: inv, template, paidDate: paidDateOf(inv) }) };
+  const allocatedInvoice = {
+    ...inv,
+    subtotal: allocation.service_charges,
+    discount: allocation.approved_discount,
+    tax_amount: allocation.gst_amount,
+    grand_total: allocation.total_amount,
+    total_amount: allocation.total_amount,
+    paid_amount: allocation.payments_received,
+    verified_paid_amount: allocation.payments_received,
+    balance_amount: allocation.outstanding_balance,
+    due_date: allocation.due_date || null,
+    service_type: allocation.service_line.description || inv.service_type,
+  };
+  const fields = F.buildDraftFields({
+    customer,
+    lead: lead || {},
+    invoice: allocatedInvoice,
+    template,
+    paidDate: allocation.paid_date || paidDateOf(inv),
+    applicant: { ...allocation.applicant, index: allocation.applicant_index },
+  });
+  fields.applicant_index = allocation.applicant_index;
+  fields.service_line_key = allocation.service_line_key;
+  fields.applicant_role = allocation.applicant.applicant_type;
+  fields.service_line_label = allocation.service_line.description || fields.service_label;
+  fields.service_label = fields.service_line_label;
+  fields.invoice_total_amount = allocation.total_amount;
+  return { customer, lead, fields };
 };
 
 const listServices = async () => (await repo.listTemplates()).filter((t) => TEMPLATES[t.service_key])
   .map((t) => ({ service_key: t.service_key, name: t.name, version: t.version, defaults: t.defaults }));
 
-// What the form shows: the prefilled values, the branches, and any live agreement already there.
-const prefill = async (invoiceId, serviceKey) => {
-  const template = await mustTemplate(serviceKey);
+const servicesForInvoice = async (invoiceId) => {
   const inv = await mustInvoice(invoiceId);
-  const existing = await repo.getLive(inv.id, serviceKey);
-  const { fields } = await draftFor(inv, template);
-  return { existing: existing || null, fields, branches: listBranches(), invoice_total: Math.round(Number(inv.total_amount ?? inv.grand_total ?? 0)) };
+  const plan = await invoiceAllocation(inv);
+  const serviceKeys = new Set(plan.serviceLines.map(({ item }) => item.agreement_service_key).filter(Boolean));
+  return (await listServices()).filter((service) => serviceKeys.has(service.service_key));
 };
 
-const createDraft = async ({ invoiceId, serviceKey, edits = {}, userId }) => {
+const allocationForAgreement = (plan, serviceKey, applicantIndex, serviceLineKey) => {
+  const allocation = plan.allocations.find((entry) => (
+    entry.applicant_index === applicantIndex && entry.service_line_key === serviceLineKey
+  ));
+  if (!allocation) throw new AgreementError('This applicant is not assigned to the selected invoice service line', 422);
+  if (allocation.service_line.agreement_service_key !== serviceKey) {
+    throw new AgreementError('The selected invoice service line is not mapped to this agreement template. Check the service mapping before creating the agreement.', 422);
+  }
+  return allocation;
+};
+
+// What the form shows: the prefilled values, the branches, and any live agreement already there.
+const prefill = async (invoiceId, serviceKey, applicantIndex = null, serviceLineKey = null, listOnly = false) => {
   const template = await mustTemplate(serviceKey);
   const inv = await mustInvoice(invoiceId);
-  if (await repo.getLive(inv.id, serviceKey)) throw new AgreementError('An agreement already exists for this invoice and service', 409);
-  const { fields } = await draftFor(inv, template);
+  const plan = await invoiceAllocation(inv);
+  const serviceLines = plan.serviceLines
+    .filter(({ item }) => item.agreement_service_key === serviceKey)
+    .map(({ item }) => ({
+    line_key: item.line_key,
+    description: item.description || 'Service',
+    agreement_service_key: item.agreement_service_key,
+    applicant_type: item.applicant_type,
+    quantity: Number(item.quantity),
+    amount: Number(item.amount),
+    assigned_applicants: plan.allocations
+      .filter((entry) => entry.service_line_key === item.line_key)
+      .map((entry) => entry.applicant_index),
+  }));
+  const eligibleApplicantIndexes = new Set(serviceLines.flatMap((line) => line.assigned_applicants));
+  const applicants = plan.applicants
+    .map((applicant, index) => ({
+      index,
+      name: applicant.name,
+      email: applicant.email,
+      applicant_type: applicant.applicant_type,
+      service_line_keys: applicant.service_line_keys,
+    }))
+    .filter((applicant) => eligibleApplicantIndexes.has(applicant.index));
+  if (listOnly) {
+    return { existing: null, fields: null, applicants, service_lines: serviceLines, branches: listBranches() };
+  }
+  if (applicantIndex === null && !serviceLineKey) {
+    applicantIndex = 0;
+    serviceLineKey = serviceLines[0]?.line_key || '';
+  }
+  if (applicantIndex === null || !serviceLineKey) {
+    throw new AgreementError('Choose an applicant and an assigned invoice service line', 400);
+  }
+  const allocation = allocationForAgreement(plan, serviceKey, applicantIndex, serviceLineKey);
+  const existing = await repo.getLive(inv.id, serviceKey, applicantIndex, serviceLineKey);
+  const { fields } = await draftFor(inv, template, allocation);
+  return {
+    existing: existing || null,
+    fields,
+    applicants,
+    service_lines: serviceLines,
+    branches: listBranches(),
+    invoice_total: allocation.total_amount,
+  };
+};
+
+const createDraft = async ({ invoiceId, serviceKey, applicantIndex = 0, serviceLineKey = 'primary', edits = {}, userId }) => {
+  const template = await mustTemplate(serviceKey);
+  const inv = await mustInvoice(invoiceId);
+  if (!Number.isInteger(applicantIndex) || applicantIndex < 0 || !serviceLineKey) {
+    throw new AgreementError('Choose an applicant and an assigned invoice service line', 400);
+  }
+  const plan = await invoiceAllocation(inv);
+  const allocation = allocationForAgreement(plan, serviceKey, applicantIndex, serviceLineKey);
+  if (await repo.getLive(inv.id, serviceKey, applicantIndex, serviceLineKey)) {
+    throw new AgreementError('An agreement already exists for this applicant, service and invoice line', 409);
+  }
+  const { fields } = await draftFor(inv, template, allocation);
   const merged = F.applyEdits(fields, edits);
   const signToken = crypto.randomBytes(20).toString('hex');
   let row;
   try {
-    row = await repo.insertDraft({ customerId: inv.customer_id, leadId: inv.lead_id, invoiceId: inv.id, serviceKey, version: template.version, fields: merged, userId, signToken });
+    row = await repo.insertDraft({
+      customerId: inv.customer_id,
+      leadId: inv.lead_id,
+      invoiceId: inv.id,
+      serviceKey,
+      applicantIndex,
+      serviceLineKey,
+      version: template.version,
+      fields: merged,
+      userId,
+      signToken,
+    });
   } catch (e) {
-    if (e.code === '23505') throw new AgreementError('An agreement already exists for this invoice and service', 409);
+    if (e.code === '23505') throw new AgreementError('An agreement already exists for this applicant, service and invoice line', 409);
     throw e;
   }
-  await repo.addEvent(row.id, 'Draft created', userId);
+  await repo.addEvent(row.id, 'Draft created', userId, {
+    applicant_index: applicantIndex,
+    service_line_key: serviceLineKey,
+  });
   return view(row.id, inv);
 };
 
 const view = async (id, inv) => {
   const a = await mustAgreement(id);
   const invoice = inv || (await repo.getInvoice(a.invoice_id));
+  const fields = { ...a.fields };
+  if (a.status === 'Draft' && Number(fields.payments_received ?? fields.paid_amount) > 0
+    && !F.isDate(fields.paid_date) && invoice?.verified_paid_date) {
+    fields.paid_date = String(invoice.verified_paid_date).slice(0, 10);
+  }
   let words = null;
-  try { words = { total: F.withWords(a.fields).total_words, paid: F.withWords(a.fields).paid_words, due: F.withWords(a.fields).due_words }; } catch { /* amount not valid yet */ }
-  return { agreement: clean(a), words, problems: a.status === 'Draft' ? F.validateFields(a.fields) : [], warnings: F.compareWithInvoice(a.fields, invoice || {}) };
+  try { words = { total: F.withWords(fields).total_words, paid: F.withWords(fields).paid_words, due: F.withWords(fields).due_words }; } catch { /* amount not valid yet */ }
+  return {
+    agreement: clean({ ...a, fields }),
+    words,
+    problems: a.status === 'Draft' ? F.validateFields(fields, a.service_key) : [],
+    warnings: F.compareWithInvoice(a.fields, invoice || {}),
+  };
 };
 
 const updateDraft = async ({ id, edits, userId }) => {
   const a = await mustAgreement(id);
   if (!rules.canEdit(a)) throw new AgreementError('This agreement is locked and cannot be edited', 409);
   const next = F.applyEdits(a.fields, edits);
+  const invoice = await repo.getInvoice(a.invoice_id);
+  if (Number(next.payments_received ?? next.paid_amount) > 0 && invoice?.verified_paid_date) {
+    next.paid_date = String(invoice.verified_paid_date).slice(0, 10);
+  }
   if (!(await repo.updateDraftFields(id, next))) throw new AgreementError('This agreement is locked and cannot be edited', 409);
   await repo.addEvent(id, 'Draft edited', userId, { keys: Object.keys(edits || {}) });
   return view(id);
@@ -95,7 +249,10 @@ const previewPdf = async (id) => {
 const generate = async ({ id, userId }) => {
   const a = await mustAgreement(id);
   if (!rules.canGenerate(a)) throw new AgreementError('This agreement has already been generated', 409);
-  const problems = F.validateFields(a.fields);
+  const invoice = await mustInvoice(a.invoice_id);
+  const plan = await invoiceAllocation(invoice);
+  allocationForAgreement(plan, a.service_key, a.applicant_index, a.service_line_key);
+  const problems = F.validateFields(a.fields, a.service_key);
   if (problems.length) throw new AgreementError('Please complete the agreement first', 422, { problems });
   const t = await mustTemplate(a.service_key);
   let r;
@@ -110,8 +267,9 @@ const generate = async ({ id, userId }) => {
     if (!locked || locked.status !== 'Draft') throw new AgreementError('This agreement has already been generated', 409);
     const n = await repo.nextNumber(c);
     const no = `VJC-AGR-${a.fields.agreement_date.slice(0, 4)}-${String(n).padStart(5, '0')}`;
-    await repo.markGenerated(c, { id, agreementNo: no, pdf: r.pdf, sha, userId });
-    await repo.saveCustomerExtras(c, a.customer_id, a.fields);
+    const fields = { ...a.fields, sign_zones: r.signZones || [] };
+    await repo.markGenerated(c, { id, agreementNo: no, pdf: r.pdf, sha, userId, fields });
+    if (a.applicant_index === 0) await repo.saveCustomerExtras(c, a.customer_id, a.fields);
     await repo.addEvent(id, 'Generated', userId, { agreement_no: no, sha256: sha, template_version: r.version }, c);
     await c.query('COMMIT');
   } catch (e) {
@@ -179,10 +337,27 @@ const cancel = async ({ id, reason, role, userId }) => {
 const recreateFromCancelled = async ({ id, userId }) => {
   const a = await mustAgreement(id);
   if (a.status !== 'Cancelled') throw new AgreementError('Only a cancelled agreement can be recreated', 409);
-  if (await repo.getLive(a.invoice_id, a.service_key)) throw new AgreementError('A live agreement already exists', 409);
+  const invoice = await mustInvoice(a.invoice_id);
+  const plan = await invoiceAllocation(invoice);
+  allocationForAgreement(plan, a.service_key, a.applicant_index, a.service_line_key);
+  if (await repo.getLive(a.invoice_id, a.service_key, a.applicant_index, a.service_line_key)) {
+    throw new AgreementError('A live agreement already exists', 409);
+  }
   const t = await mustTemplate(a.service_key);
   const signToken = crypto.randomBytes(20).toString('hex');
-  const row = await repo.insertDraft({ customerId: a.customer_id, leadId: a.lead_id, invoiceId: a.invoice_id, serviceKey: a.service_key, version: t.version, fields: a.fields, replacesId: a.id, userId, signToken });
+  const row = await repo.insertDraft({
+    customerId: a.customer_id,
+    leadId: a.lead_id,
+    invoiceId: a.invoice_id,
+    serviceKey: a.service_key,
+    applicantIndex: a.applicant_index,
+    serviceLineKey: a.service_line_key,
+    version: t.version,
+    fields: a.fields,
+    replacesId: a.id,
+    userId,
+    signToken,
+  });
   await repo.addEvent(row.id, 'Draft created from cancelled agreement', userId, { replaces: a.id });
   return view(row.id);
 };
@@ -224,15 +399,18 @@ const signPageHtml = async (token) => {
     token, agreementNo: a.agreement_no, serviceName: template?.name || a.service_key,
     clientName: customer?.name || '', status: a.status,
   };
-  // The client signs the consultant's scan of the bond paper — no scan, nothing to sign yet.
-  if (a.status === 'Generated' && !a.scan_name) return waitPage(info);
-  return signPage({ ...info, hasScan: !!a.scan_name });
+  const zones = Array.isArray(a.fields?.sign_zones) ? a.fields.sign_zones : null;
+  return signPage({ ...info, hasScan: a.status === 'Generated', zones });
 };
 
 const publicScan = async (token) => {
   const a = await repo.getScanByToken(token);
-  if (!a || a.status !== 'Generated' || !a.scan_data) throw new AgreementError('Agreement scan not found', 404);
-  return { buffer: a.scan_data, name: a.scan_name, mime: a.scan_mime };
+  if (a && a.status === 'Generated' && a.scan_data) {
+    return { buffer: a.scan_data, name: a.scan_name, mime: a.scan_mime };
+  }
+  const pdf = await repo.getPdfByToken(token);
+  if (!pdf || pdf.status !== 'Generated' || !pdf.pdf_data) throw new AgreementError('Agreement document not found', 404);
+  return { buffer: pdf.pdf_data, name: `${pdf.agreement_no}.pdf`, mime: 'application/pdf' };
 };
 
 // View/download only — the token never allows any change.
@@ -268,12 +446,13 @@ const publicPdf = async (token) => {
 const PDF_DATAURL_RE = /^data:application\/pdf[^,]*base64,[A-Za-z0-9+/=\s]+$/;
 const PNG_DATAURL_RE = /^data:image\/png;base64,[A-Za-z0-9+/=\s]+$/;
 
-// Client digitally signs the uploaded bond-paper scan in the browser; the finished
-// signed PDF comes back here and becomes the signed copy. The generated PDF stays locked.
+// Client signs the generated agreement (or an uploaded scan) in the browser; the signed
+// PDF comes back here while the original generated PDF stays locked.
 const clientSign = async ({ token, signedPdf, signerName, signature }) => {
   const a = await publicAgreement(token);
   if (a.status !== 'Generated') throw new AgreementError('This agreement is not waiting for a signature', 409);
-  if (!a.scan_name) throw new AgreementError('The agreement scan is not uploaded yet', 409);
+  const document = await repo.getPdfByToken(token);
+  if (!document || !document.pdf_data) throw new AgreementError('Agreement document not found', 404);
   const pdf64 = String(signedPdf || '');
   if (!PDF_DATAURL_RE.test(pdf64) || pdf64.length > 22 * 1024 * 1024) throw new AgreementError('Signed PDF is missing or too large', 400);
   const name = String(signerName || '').trim().replace(/\s+/g, ' ');
@@ -318,7 +497,7 @@ const updateDefaults = async ({ serviceKey, defaults, userId }) => {
 };
 
 module.exports = {
-  AgreementError, listServices, prefill, createDraft, view, updateDraft, previewPdf, generate, downloadPdf,
+  AgreementError, listServices, servicesForInvoice, prefill, createDraft, view, updateDraft, previewPdf, generate, downloadPdf,
   uploadSigned, downloadSigned, cancel, recreateFromCancelled, calibrationPdf, eligible, listFor, history, signedCheck, updateDefaults,
   signPageHtml, publicPdf, publicScan, publicSignedFile, uploadScan, clientSign, clientUpload,
 };

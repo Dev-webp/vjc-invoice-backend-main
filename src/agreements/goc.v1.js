@@ -8,45 +8,59 @@
 const { esc, longDate, dotDate, slashDate } = require('./html');
 const { formatIndian } = require('../utils/amountWords');
 const { getBranch } = require('./branches');
+const { renderWitnessBlock } = require('./witnesses');
 
 const SERVICE_KEY = 'GOC';
 const VERSION = 1;
 
-const money = (n, words) => `${formatIndian(n)}/- (${esc(words)} only)`;
-
 const partyBlock = (f) => {
-  const items = [];
-  items.push(`<div><b>Name:</b> ${esc(f.client_name)}</div>`);
-  if (f.show_father_name) items.push(`<div><b>S/O:</b> ${esc(f.father_name)}</div>`);
-  if (f.show_date_of_birth) items.push(`<div><b>D.O.B:</b> ${esc(slashDate(f.date_of_birth))}</div>`);
-  if (f.show_occupation) items.push(`<div><b>Occupation:</b> ${esc(f.occupation)}</div>`);
-  if (f.show_email) items.push(`<div><b>Mail ID:</b> ${esc(f.email)}</div>`);
-  if (f.show_passport) items.push(`<div><b>Passport:</b> ${esc(f.passport_number)}</div>`);
-  if (f.show_phone) items.push(`<div><b>Phone Number:</b> ${esc(f.phone)}</div>`);
-  return `<div class="grid2">${items.join('')}</div>
-    <div class="row"><b>R/O:</b> ${esc(f.address)}</div>`;
+  const items = [
+    { label: 'Customer ID', value: f.customer_id || '' },
+    { label: 'Invoice reference', value: f.invoice_reference || '' },
+    { label: 'Name', value: f.client_name || '' },
+    { label: f.father_relationship || 'S/O', value: f.other_party_name || f.father_name || '' },
+  ];
+  if (f.date_of_birth) items.push({ label: 'D.O.B', value: slashDate(f.date_of_birth) });
+  if (f.occupation) items.push({ label: 'Occupation', value: f.occupation });
+  if (f.email) items.push({ label: 'Mail ID', value: f.email });
+  if (f.phone) items.push({ label: 'Phone Number', value: f.phone });
+  if (items.length % 2) items.push({ empty: true });
+  items.push({ label: 'Residential address', value: f.address || '' });
+  items.push({ label: 'Passport', value: f.passport_number || '' });
+  return `<div class="sourcePartyGrid">${items.map((item) => (
+    item.empty
+      ? '<div class="sourcePartyItem empty"></div>'
+      : `<div class="sourcePartyItem"><b>${esc(item.label)}:</b><span>${esc(item.value)}</span></div>`
+  )).join('')}</div>`;
 };
 
 const page1 = (f) => `
   <h1 class="title">GERMANY OPPORTUNITY CARD SERVICE AGREEMENT</h1>
   <p>This Deed of SERVICE AGREEMENT is made and executed on this day <b>${longDate(f.agreement_date)}</b> at ${esc(getBranch(f.branch_key).city)} between:</p>
-  <p class="party"><b>${esc(getBranch(f.branch_key).company_line)},<br>
-  ${getBranch(f.branch_key).address_lines.map(esc).join(' ')}</b></p>
+  <p class="party"><b>${esc(getBranch(f.branch_key).company_line)},</b><br>
+  ${getBranch(f.branch_key).address_lines.map(esc).join(' ')}</p>
   <p class="center"><b>And</b></p>
   ${partyBlock(f)}
-  <div class="row"><b>Services Opted:</b> ${esc(f.service_label)}.</div>
-  <div class="amounts">
-    <div class="a"><b>Total Amount:</b> ${money(f.total_amount, f.total_words)}</div>
-    <div class="a two"><span><b>Paid Amount:</b> ${money(f.paid_amount, f.paid_words)}</span>${f.paid_amount > 0 ? `<span><b>Paid Date:</b> ${dotDate(f.paid_date)}</span>` : ''}</div>
-    ${f.due_amount > 0 ? `<div class="a two"><span><b>Due Amount:</b> ${money(f.due_amount, f.due_words)}</span><span><b>Due Date:</b> ${dotDate(f.due_date)}</span></div>` : ''}
-  </div>`;
-
-const page2 = () => `
+  <div class="serviceDetailsTitle">Details of service</div>
+  <div class="serviceDetailsTable">
+    <div class="serviceDetailsRow"><b>Service</b><span>${esc(f.service_label)}</span></div>
+    <div class="serviceDetailsRow"><b>Payment mode</b><span>${esc(f.payment_mode || 'Online / Cash')}</span></div>
+    <div class="serviceDetailsRow"><b>Service charges</b><span>₹${formatIndian(f.service_charges)}</span></div>
+    ${Number(f.approved_discount) > 0 ? `<div class="serviceDetailsRow"><b>Approved discount (if any)</b><span>₹${formatIndian(f.approved_discount)}</span></div>` : ''}
+    <div class="serviceDetailsRow"><b>GST${f.gst_percent ? ` (${esc(f.gst_percent)}%)` : ''}</b><span>₹${formatIndian(f.gst_amount)}</span></div>
+    <div class="serviceDetailsRow"><b>Total amount</b><span>₹${formatIndian(f.total_amount)}</span></div>
+    <div class="serviceDetailsRow"><b>Payments received</b><span>₹${formatIndian(f.payments_received ?? f.paid_amount)}${Number(f.payments_received ?? f.paid_amount) > 0 ? ` on ${dotDate(f.paid_date)}` : ' (no payments received)'}</span></div>
+    <div class="serviceDetailsRow"><b>Outstanding balance</b><span>₹${formatIndian(f.outstanding_balance ?? f.due_amount)}${Number(f.outstanding_balance ?? f.due_amount) > 0 ? ` due on ${dotDate(f.due_date)}` : ' (no balance due)'}</span></div>
+  </div>
+  <p class="invoiceSourceNote">Service charges, approved discounts, GST, payments received, outstanding balance and due dates are automatically fetched from the approved invoice.</p>
   <p>Here in after VJC Overseas is referred to “First Party” and client is referred to “Second Party".</p>
   <p>Whereas First Party is into Migration and Education consultancy services to countries such as Canada, Australia, USA &amp; Germany etc. offering integrated package of services to students/clients who wish to study/settle abroad for Education/immigration.</p>
   <p>Whereas Second Party is the student/immigrant who intend to apply for Germany Opportunity Card and approached the First Party for processing; AND Whereas First Party agreed for the same on the following:</p>
   <p class="h"><u>Terms and conditions of services:</u></p>
-  <p class="ind">a) VJC Overseas would assist and guide you towards getting the visa for the respective country. However, the final decision is that of a visa granting authority based on the information / document evidence furnished in your visa application.</p>
+  <p class="ind">a) VJC Overseas would assist and guide you towards getting the visa for the respective country. However, the final decision is that of a visa granting authority based on the information / document evidence furnished in your visa application.</p>`;
+
+const page2 = () => `
+  <p class="h"><u>Terms and conditions of services (continued):</u></p>
   <p class="ind">b) A Documents Checklist would be provided keeping in view the requirements of respective country’s visa authority.</p>
   <p class="ind">c) A Case Officer would be appointed to process the documentation part, which would assist you with preparing a file on a timely basis. VJC Overseas team or the assigned case officer would not prepare any document from our end but would guide / suggest the requirements and help you prepare them in the right way.</p>
   <p class="ind">d) Whilst VJC Overseas and its Consultants endeavor to offer the best possible advice, immigration laws, policies &amp; fees are subject to frequent change without prior notice and no responsibility is accepted for any errors in the guidance and information provided, typographic or otherwise.</p>
@@ -57,12 +71,13 @@ const page2 = () => `
   <p class="ind">1) Visa slot Booking- (Processing time totally depends upon the Visa appointment slots availability)</p>
   <p class="ind">2) Resume Writing – EU standard and Cover letter</p>
   <p class="ind">3) Resume marketing assistance for Job search- Complimentary service. (VJC Overseas is not responsible for 100% Job assurance or positive responses or for Interview Scheduling, VJC will target the potential employers suiting your profile and maximize the scope to areas where there are opening in Germany)</p>
-  <p class="ind">4) Visa form filling</p>`;
-
-const page3 = () => `
+  <p class="ind">4) Visa form filling</p>
   <p class="h"><b><u>2. Communications:</u></b></p>
   <p class="ind">A. When you visit VJC Overseas, send an e-mail (s) to us or communicate with us through any other mode (s) of communication, you agree that all such communications (including agreements, notices, disclosure, etc.) satisfy all legal requirements to be in writing.</p>
-  <p class="ind">B. We will communicate with you by e-mail or any other mode of communication. If you do not respond to any communication related to the provision of the Service within four (4) working weeks, VJC has the right to terminate the services.</p>
+  <p class="ind">B. We will communicate with you by e-mail or any other mode of communication. If you do not respond to any communication related to the provision of the Service within four (4) working weeks, VJC has the right to terminate the services.</p>`;
+
+const page3 = () => `
+  <p class="h"><b><u>2. Communications (continued):</u></b></p>
   <p class="ind">C. While VJC shall try its best to expedite file to the respective Embassy/VFS etc. as soon as possible, it’s also important to note that we take between 15-30 days to review all documents, after the client submits the entire documents before submitting the file either manually or online. Client agrees that he/she would not insist/put pressure to submit file which only would hamper visa acceptance chances.</p>
   <p class="ind">D. Once a client enrolls for process, he/she is expected to submit all the documents in 30 days’ time post signing the agreement. Failure to do so would invite additional charges/termination of services, which VJC management would think to be appropriate.</p>
   <p class="ind">E. VJC does not deal in any fraudulent documents including Education, fund maintenance, work experience etc. The client agrees VJC or any of its employees is not involved (directly or indirectly) in which manner it is possible for the same.</p>
@@ -96,33 +111,31 @@ const page4 = (f) => `
     <li>If the partial service/consultation fee was paid.</li>
   </ul>
   <p>All the refund cases would be cleared in between <b>${esc(f.refund_days_text)}</b>.</p>
-  <p class="h"><b>6. <u>Blocked Account</u>:</b> Blocked Account of <b>${esc(f.blocked_account_text)}</b> is mandatory for Germany Opportunity Card.</p>
-  <p class="h"><b><u>7. Complaints:</u></b></p>
-  <p class="ind">a) In case the user has any complaints regarding our services or processes, he/she can approach us and register the complaint. VJC Overseas Careers complaints are handled by a dedicated team responsible for resolving clients' queries and issues regarding VJC Overseas. This team ensures that complaints are addressed in the best possible manner and provides solutions that result in optimal service for clients.</p>`;
+`;
 
 const page5 = (f) => `
+  <p class="h"><b>6. <u>Blocked Account</u>:</b> Blocked Account of <b>${esc(f.blocked_account_text)}</b> is mandatory for Germany Opportunity Card.</p>
+  <p class="h"><b><u>7. Complaints:</u></b></p>
+  <p class="ind">a) In case the user has any complaints regarding our services or processes, he/she can approach us and register the complaint. VJC Overseas Careers complaints are handled by a dedicated team responsible for resolving clients' queries and issues regarding VJC Overseas. This team ensures that complaints are addressed in the best possible manner and provides solutions that result in optimal service for clients.</p>
   <p class="ind">b) Only genuine complaints are entertained by our team. VJC Overseas Careers complaints that are not genuine, and are a result of the client’s own negligence, misunderstanding, or fault, will not be addressed by VJC Overseas. Such non-genuine complaints may include visa rejections due to non-submission of documents by the client, absence of the client on the interview date at the immigration office resulting in visa rejection, etc. In such cases, VJC Overseas Careers will not be responsible, and complaints relating to these issues will not be entertained.</p>
   <p class="ind">c) VJC Overseas has a dedicated divergence team that handles refund cases. The client agrees that under no circumstance will they seek assistance from any media and is bound by this agreement to refrain from posting any defamatory or derogatory content on websites (such as Consumer Court, Mouth Shut, etc.), internet blogs, social media, or any other platform that may bring disrepute to the brand image of VJC Overseas. Any violation will be dealt with strictly in an appropriate court of law.</p>
   <p class="ind">d) Both parties to this agreement mutually agreed to refer to all disputes arising out of this contract to the arbitrator. The provisions of arbitration and conciliation act 1996 as amended by the government from time to time will apply for adjudication of the disputes that may arise or referred to arbitrator by either of parties to the agreement. The jurisdiction of the civil court and all other courts is expressly barred for adjudicating the disputes arising out of this contract except referring to the dispute with the arbitrator. The fee of arbitrator shall be paid by the parties to the contract equally irrespective of whoever may approach for arbitration.</p>
   <p class="h"><b>8) NOTICE:</b></p>
   <p>Any notice, claim correspondence or other documents relating to this Agreement shall be in writing in the English language and shall be deemed to be duly given or made when delivered by registered post to the Party to which it is to be given or made at the following addresses:</p>
   <p><b>${esc(getBranch(f.branch_key).company_line.replace(/^M\/s /, ''))},<br>${getBranch(f.branch_key).address_lines.map(esc).join('<br>')}</b></p>
-  <p class="h"><b>9) FORCE MAJEURE:</b></p>
-  <p>If performance of this Agreement is prevented, restricted or interfered with by reason of acts of God, wars, revolution, civil commotion, acts of public enemy, embargo, epidemic, quarantine, acts of government (including state or local government) acting in their sovereign capacity, labor difficulties (including strikes, slowdowns, picketing or boycotts), or any other circumstances beyond the reasonable control of a Party and not involving any fault, misconduct or negligence of the Party affected (“Event of Force Majeure”), the Party affected, upon giving prompt notice to the other Party, shall be excused from such performance on a day-to-day basis during the continuance of such Event of Force Majeure provided, however, that the Party so affected shall use its best reasonable efforts to avoid or remove such causes of non-performance and both Parties shall proceed immediately with the performance of their obligations under this Agreement whenever such causes are removed or avoided, or such causes otherwise cease. It is agreed between the Parties that the effected party shall not be liable to pay the charges or any other charges payable pursuant to this Agreement for the period when the services cannot be performed.</p>
-  <p class="h"><b>10) All disputes will be in the jurisdictions of ${esc(getBranch(f.branch_key).jurisdiction_city)}</b></p>`;
+`;
 
 const page6 = (f) => `
+  <p class="h"><b>9) FORCE MAJEURE:</b></p>
+  <p>If performance of this Agreement is prevented, restricted or interfered with by reason of acts of God, wars, revolution, civil commotion, acts of public enemy, embargo, epidemic, quarantine, acts of government (including state or local government) acting in their sovereign capacity, labor difficulties (including strikes, slowdowns, picketing or boycotts), or any other circumstances beyond the reasonable control of a Party and not involving any fault, misconduct or negligence of the Party affected (“Event of Force Majeure”), the Party affected, upon giving prompt notice to the other Party, shall be excused from such performance on a day-to-day basis during the continuance of such Event of Force Majeure provided, however, that the Party so affected shall use its best reasonable efforts to avoid or remove such causes of non-performance and both Parties shall proceed immediately with the performance of their obligations under this Agreement whenever such causes are removed or avoided, or such causes otherwise cease. It is agreed between the Parties that the effected party shall not be liable to pay the charges or any other charges payable pursuant to this Agreement for the period when the services cannot be performed.</p>
+  <p class="h"><b>10) All disputes will be in the jurisdictions of ${esc(getBranch(f.branch_key).jurisdiction_city)}</b></p>
   <p class="h"><b>11) Validity and Transfer of Services:</b></p>
   <ul class="dot">
     <li>The agreement will be valid for 2 years from the date of execution of this agreement.</li>
     <li>If you wish to change / shift / transfer the process from one country to another/ change the service to another country, then you will have to pay 50% of the amount.</li>
   </ul>
   <p>This agreement is made on <b>${longDate(f.agreement_date)}</b> first mentioned above and the parties to this deed have put their signatures at their free will and consent and after going through all the terms and conditions before the following:</p>
-  <p class="h"><b><u>WITNESSES:</u></b></p>
-  <div class="wit">
-    <div><b>First Party:</b><div class="l">1.</div><div class="l">2.</div></div>
-    <div><b>Second party:</b><div class="l">1.</div><div class="l">2.</div></div>
-  </div>`;
+  ${renderWitnessBlock(f)}`;
 
 module.exports = {
   SERVICE_KEY,

@@ -4,12 +4,19 @@ const F = require('../src/utils/agreementFields');
 const R = require('../src/utils/agreementRules');
 
 const template = { name: 'Germany Opportunity Card', defaults: { blocked_account_text: 'Rs 14 - 15 lac', refund_days_text: '45-60 Working days' } };
-const customer = { name: 'Alekhya Eeda', phone: '9393834366', email: 'a@example.com', address: 'H.no 6-94/9', city: 'Hyderabad', state: 'Telangana' };
-const invoice = { total_amount: '41300.00', paid_amount: '30000.00' };
+const customer = {
+  customer_id: 'CUS-TEST-1', name: 'Alekhya Eeda', father_name: 'E Brahmananda Reddy',
+  phone: '9393834366', email: 'a@example.com', passport_number: 'T123',
+  address: 'H.no 6-94/9', city: 'Hyderabad', state: 'Telangana',
+};
+const invoice = {
+  invoice_number: 'INV-TEST-1', subtotal: '41300.00', total_amount: '41300.00',
+  paid_amount: '30000.00', due_date: '2027-01-10',
+};
 
 const ready = () => F.applyEdits(
   F.buildDraftFields({ customer, invoice, template, paidDate: '2026-12-10', now: new Date('2026-12-12T09:00:00Z') }),
-  { father_name: 'E Brahmananda Reddy', date_of_birth: '1996-10-09', occupation: 'Consultant', passport_number: 'T123', due_date: '2027-01-10' },
+  { date_of_birth: '1996-10-09', occupation: 'Consultant', show_passport: true },
 );
 
 test('prefills from customer and invoice, with the defaults', () => {
@@ -24,40 +31,169 @@ test('prefills from customer and invoice, with the defaults', () => {
   assert.equal(f.refund_days_text, '45-60 Working days');
 });
 
+test('all agreements prefill standard customer and invoice information', () => {
+  const f = F.buildDraftFields({
+    customer: { ...customer, customer_id: 'CUS123', branch: 'Bengaluru', passport_number: 'P1234567' },
+    invoice: { ...invoice, invoice_number: 'INV-2026-0012' },
+    template,
+    lead: { branch: 'Bengaluru' },
+  });
+  assert.equal(f.customer_id, 'CUS123');
+  assert.equal(f.invoice_reference, 'INV-2026-0012');
+  assert.equal(f.branch_key, 'BLR');
+  assert.equal(f.branch_name, 'Bengaluru');
+  assert.equal(f.passport_number, 'P1234567');
+  assert.equal(f.show_passport, true);
+});
+
+test('visa agreement country is not copied from a lead that may refer to another service', () => {
+  const f = F.buildDraftFields({
+    customer,
+    invoice: { ...invoice, service_type: 'New Zealand Study Visa' },
+    template: { name: 'Visa Service Agreement', service_key: 'VISA_GENERAL', defaults: {} },
+    lead: { interested_countries: ['Australia'] },
+  });
+
+  assert.equal(f.country, '');
+  assert.equal(f.visa_type, 'New Zealand Study Visa');
+  assert.ok(F.validateFields(f, 'VISA_GENERAL').includes('Country and visa type are required'));
+});
+
+test('additional applicants do not inherit the primary customer identity', () => {
+  const f = F.buildDraftFields({
+    customer,
+    invoice,
+    template,
+    applicant: {
+      index: 1,
+      name: 'Spouse Applicant',
+      email: 'spouse@example.com',
+      applicant_type: 'Spouse',
+    },
+  });
+
+  assert.equal(f.client_name, 'Spouse Applicant');
+  assert.equal(f.email, 'spouse@example.com');
+  assert.equal(f.address, '');
+  assert.equal(f.father_name, '');
+  assert.equal(f.passport_number, '');
+  assert.equal(f.date_of_birth, '');
+});
+
+test('passport number is required in every generated agreement', () => {
+  const f = F.buildDraftFields({
+    customer: { ...customer, passport_number: '' },
+    invoice: { total_amount: 41300, paid_amount: 0, balance_amount: 0 },
+    template: { ...template, service_key: 'VISA_GENERAL', defaults: { country: 'Canada', visa_type: 'Visitor Visa' } },
+  });
+  assert.equal(f.passport_number, '');
+  assert.equal(f.show_passport, false);
+  assert.ok(F.validateFields(f, 'VISA_GENERAL').includes('Passport number is required and must be included'));
+  assert.equal(f.passport_number, '');
+});
+
 test('a complete draft has no problems', () => {
   assert.deepEqual(F.validateFields(ready()), []);
 });
 
-test('the due amount follows total minus paid whenever amounts are edited', () => {
-  const f = F.applyEdits(ready(), { total_amount: '38000', paid_amount: '30000' });
-  assert.equal(f.due_amount, 8000);
-  const g = F.applyEdits(f, { paid_amount: '38000' });
-  assert.equal(g.due_amount, 0);
+test('approved invoice financial fields are fetched and cannot be overridden by draft edits', () => {
+  const f = F.applyEdits(
+    F.buildDraftFields({
+      customer,
+      invoice: {
+        ...invoice,
+        subtotal: 40000,
+        discount: 2500,
+        tax_amount: 6750,
+        tax_percent: 18,
+        grand_total: 44250,
+        balance_amount: 12000,
+        due_date: '2027-01-10',
+      },
+      template,
+      paidDate: '2026-12-10',
+      now: new Date('2026-12-12T09:00:00Z'),
+    }),
+    { total_amount: '38000', paid_amount: '30000', due_date: '2030-01-01' },
+  );
+  assert.equal(f.service_charges, 40000);
+  assert.equal(f.approved_discount, 2500);
+  assert.equal(f.gst_amount, 6750);
+  assert.equal(f.payments_received, 30000);
+  assert.equal(f.outstanding_balance, 12000);
+  assert.equal(f.due_amount, 12000);
+  assert.equal(f.due_date, '2027-01-10');
+  assert.equal(f.total_amount, 44250);
+  assert.equal(f.paid_amount, 30000);
 });
 
-test('a discounted total is a warning against the invoice, not an error', () => {
-  const f = F.applyEdits(ready(), { total_amount: '38000' });
-  assert.deepEqual(F.validateFields(f), []);
-  assert.deepEqual(F.compareWithInvoice(f, invoice), [{ field: 'total_amount', agreement: 38000, invoice: 41300 }]);
-  assert.deepEqual(F.compareWithInvoice(ready(), invoice), []);
+test('invoice paid amount is used when no verified payment rows were returned', () => {
+  const f = F.buildDraftFields({
+    customer,
+    invoice: {
+      ...invoice,
+      paid_amount: 41300,
+      verified_paid_amount: 0,
+      verified_paid_date: '2026-12-10',
+      balance_amount: 0,
+    },
+    template,
+  });
+
+  assert.equal(f.payments_received, 41300);
+  assert.equal(f.outstanding_balance, 0);
+  assert.equal(f.paid_date, '2026-12-10');
 });
 
 test('missing or wrong values are reported', () => {
-  const f = F.applyEdits(ready(), { client_name: '', paid_amount: '50000', email: 'nope', due_date: '' });
+  const f = F.applyEdits(ready(), { client_name: '', email: 'nope', due_date: '' });
   const errs = F.validateFields(f);
   assert.ok(errs.some((e) => /Client name/.test(e)));
-  assert.ok(errs.some((e) => /Paid amount cannot be more/.test(e)));
   assert.ok(errs.some((e) => /valid email/.test(e)));
 });
 
-test('optional lines can be switched off instead of filled', () => {
+test('missing invoice data and payment dates block generation', () => {
+  const missingSubtotal = F.buildDraftFields({
+    customer,
+    invoice: { ...invoice, subtotal: undefined, paid_amount: 30000, invoice_date: '2026-12-10' },
+    template,
+    now: new Date('2026-12-12T09:00:00Z'),
+  });
+  const missingPaymentDate = F.buildDraftFields({
+    customer,
+    invoice: { ...invoice, paid_amount: 30000 },
+    template,
+    now: new Date('2026-12-12T09:00:00Z'),
+  });
+  const legacyInvoiceDate = F.buildDraftFields({
+    customer,
+    invoice: { ...invoice, paid_amount: 30000, invoice_date: '2026-12-10' },
+    template,
+    now: new Date('2026-12-12T09:00:00Z'),
+  });
+
+  assert.ok(F.validateFields(missingSubtotal).includes('Service charges must be fetched from the approved invoice'));
+  assert.equal(missingPaymentDate.paid_date, '');
+  assert.ok(F.validateFields(missingPaymentDate).includes('Paid date is required when an amount is paid'));
+  assert.equal(legacyInvoiceDate.paid_date, '2026-12-10');
+  assert.ok(!F.validateFields(legacyInvoiceDate).includes('Paid date is required when an amount is paid'));
+});
+
+test('optional lines can be switched off, but passport remains mandatory', () => {
   const f = F.applyEdits(ready(), { passport_number: '', show_passport: false, email: '', show_email: false });
-  assert.deepEqual(F.validateFields(f), []);
+  assert.ok(F.validateFields(f).includes('Passport number is required and must be included'));
 });
 
 test('amounts with decimals are refused, due date needed only when something is due', () => {
-  assert.ok(F.validateFields(F.applyEdits(ready(), { total_amount: '41300.5' })).some((e) => /whole number/.test(e)));
-  const fullyPaid = F.applyEdits(ready(), { paid_amount: '41300', due_date: '' });
+  const fullyPaid = F.applyEdits(
+    F.buildDraftFields({
+      customer: { ...customer, father_name: 'Test Father', date_of_birth: '1996-10-09', occupation: 'Consultant', passport_number: 'T123' },
+      invoice: { ...invoice, paid_amount: '41300', verified_paid_amount: '41300', balance_amount: 0, due_date: '' },
+      template,
+      paidDate: '2026-12-10',
+    }),
+    { show_passport: true },
+  );
   assert.deepEqual(F.validateFields(fullyPaid), []);
 });
 

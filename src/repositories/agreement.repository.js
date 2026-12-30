@@ -1,6 +1,6 @@
 const pool = require('../config/db');
 
-const META = `a.id, a.agreement_no, a.customer_id, a.lead_id, a.invoice_id, a.service_key, a.template_version,
+const META = `a.id, a.agreement_no, a.customer_id, a.lead_id, a.invoice_id, a.service_key, a.applicant_index, a.service_line_key, a.template_version,
   a.status, a.fields, a.stamp_paper_no, a.stamp_paper_date, a.pdf_sha256, a.generated_by, a.generated_at,
   a.sign_method, a.signed_file_name, a.signed_file_mime, a.signed_by, a.signed_at,
   a.sign_token, a.signer_name, a.scan_name, a.scan_mime,
@@ -10,17 +10,52 @@ const q = (c, sql, p) => (c || pool).query(sql, p);
 
 const getTemplate = async (key) => (await q(null, 'SELECT * FROM agreement_templates WHERE service_key=$1', [key])).rows[0];
 const listTemplates = async () => (await q(null, 'SELECT * FROM agreement_templates WHERE active ORDER BY name')).rows;
+const getAgreementTemplateMappings = async (itemIds) => {
+  if (!itemIds.length) return [];
+  return (await q(null,
+    'SELECT id, agreement_service_key FROM items WHERE id=ANY($1::int[])',
+    [itemIds])).rows;
+};
 const setTemplateDefaults = async (key, defaults, userId) =>
   (await q(null, 'UPDATE agreement_templates SET defaults=$2, updated_by=$3, updated_at=NOW() WHERE service_key=$1 RETURNING *', [key, defaults, userId])).rows[0];
 
-const getInvoice = async (id) => (await q(null, 'SELECT * FROM invoices WHERE id=$1', [id])).rows[0];
+const getInvoice = async (id) => (await q(null, `
+  SELECT i.*,
+    (SELECT COALESCE(SUM(pe.amount), 0)
+       FROM payment_entries pe
+      WHERE pe.invoice_id=i.id
+        AND pe.verification_status='Verified') AS verified_paid_amount,
+    COALESCE(
+      (SELECT pe.paid_date::text
+         FROM payment_entries pe
+        WHERE pe.invoice_id=i.id
+          AND pe.verification_status='Verified'
+          AND pe.paid_date IS NOT NULL
+        ORDER BY pe.paid_date DESC, pe.id DESC
+        LIMIT 1),
+      (SELECT p.paid_date::text
+         FROM payments p
+        WHERE (p.invoice_id=i.id::text OR p.invoice_id=i.invoice_number)
+          AND p.status IN ('Paid', 'Partially Paid')
+          AND p.amount_received > 0
+          AND p.paid_date IS NOT NULL
+        ORDER BY p.paid_date DESC, p.id DESC
+        LIMIT 1),
+      NULLIF(COALESCE(to_jsonb(i)->>'paid_date', to_jsonb(i)->>'payment_date'), ''),
+      CASE WHEN COALESCE(i.paid_amount, 0) > 0 THEN i.invoice_date::text END
+    ) AS verified_paid_date
+  FROM invoices i
+  WHERE i.id=$1
+`, [id])).rows[0];
 const getCustomer = async (id) => (await q(null, 'SELECT * FROM customers WHERE id=$1', [id])).rows[0];
 const getLead = async (id) => (id ? (await q(null, 'SELECT * FROM leads WHERE id=$1', [id])).rows[0] : null);
 
 const get = async (id, c) => (await q(c, `SELECT ${META} FROM agreements a WHERE a.id=$1`, [id])).rows[0];
 const getForUpdate = async (id, c) => (await q(c, 'SELECT * FROM agreements WHERE id=$1 FOR UPDATE', [id])).rows[0];
-const getLive = async (invoiceId, serviceKey) =>
-  (await q(null, `SELECT ${META} FROM agreements a WHERE invoice_id=$1 AND service_key=$2 AND status<>'Cancelled'`, [invoiceId, serviceKey])).rows[0];
+const getLive = async (invoiceId, serviceKey, applicantIndex = 0, serviceLineKey = 'primary') =>
+  (await q(null, `SELECT ${META} FROM agreements a
+    WHERE invoice_id=$1 AND service_key=$2 AND applicant_index=$3 AND service_line_key=$4 AND status<>'Cancelled'`,
+  [invoiceId, serviceKey, applicantIndex, serviceLineKey])).rows[0];
 
 const list = async ({ leadId, customerId, invoiceId }) => {
   const where = []; const p = [];
@@ -32,24 +67,24 @@ const list = async ({ leadId, customerId, invoiceId }) => {
 };
 
 const approvedInvoicesForLead = async (leadId) =>
-  (await q(null, `SELECT id, invoice_number, customer_id, service_type, total_amount, grand_total, paid_amount, invoice_date FROM invoices WHERE lead_id=$1 AND status='Approved' ORDER BY id DESC`, [leadId])).rows;
+  (await q(null, `SELECT id, invoice_number, customer_id, service_type, total_amount, grand_total, paid_amount, invoice_date, sent_to_ops FROM invoices WHERE lead_id=$1 AND status='Approved' ORDER BY id DESC`, [leadId])).rows;
 
-const insertDraft = async ({ customerId, leadId, invoiceId, serviceKey, version, fields, replacesId, userId, signToken }) =>
+const insertDraft = async ({ customerId, leadId, invoiceId, serviceKey, applicantIndex = 0, serviceLineKey = 'primary', version, fields, replacesId, userId, signToken }) =>
   (await q(null,
-    `INSERT INTO agreements (customer_id, lead_id, invoice_id, service_key, template_version, fields, replaces_id, created_by, sign_token)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
-    [customerId, leadId || null, invoiceId, serviceKey, version, fields, replacesId || null, userId, signToken || null])).rows[0];
+    `INSERT INTO agreements (customer_id, lead_id, invoice_id, service_key, applicant_index, service_line_key, template_version, fields, replaces_id, created_by, sign_token)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+    [customerId, leadId || null, invoiceId, serviceKey, applicantIndex, serviceLineKey, version, fields, replacesId || null, userId, signToken || null])).rows[0];
 
 const updateDraftFields = async (id, fields) =>
   (await q(null, `UPDATE agreements SET fields=$2, updated_at=NOW() WHERE id=$1 AND status='Draft' RETURNING id`, [id, fields])).rows[0];
 const deleteDraft = async (id) => (await q(null, `DELETE FROM agreements WHERE id=$1 AND status='Draft'`, [id])).rowCount;
 
 const nextNumber = async (c) => (await q(c, `SELECT nextval('agreement_no_seq') AS n`)).rows[0].n;
-const markGenerated = async (c, { id, agreementNo, pdf, sha, userId, stampNo, stampDate }) =>
+const markGenerated = async (c, { id, agreementNo, pdf, sha, userId, stampNo, stampDate, fields }) =>
   (await q(c,
     `UPDATE agreements SET status='Generated', agreement_no=$2, pdf_data=$3, pdf_sha256=$4, generated_by=$5, generated_at=NOW(),
-       stamp_paper_no=$6, stamp_paper_date=$7, updated_at=NOW()
-     WHERE id=$1 AND status='Draft' RETURNING id`, [id, agreementNo, pdf, sha, userId, stampNo || null, stampDate || null])).rows[0];
+       stamp_paper_no=$6, stamp_paper_date=$7, fields=$8, updated_at=NOW()
+     WHERE id=$1 AND status='Draft' RETURNING id`, [id, agreementNo, pdf, sha, userId, stampNo || null, stampDate || null, fields || null])).rows[0];
 
 const getPdf = async (id) => (await q(null, 'SELECT id, agreement_no, status, pdf_data FROM agreements WHERE id=$1', [id])).rows[0];
 const getSignedFile = async (id) =>
@@ -114,9 +149,16 @@ const markCustomerAgreementSigned = async (customerId, { agreementNo, signerName
 const signedFor = async (customerId, serviceKey) =>
   (await q(null, `SELECT id, agreement_no, signed_at FROM agreements WHERE customer_id=$1 AND service_key=$2 AND status='Signed' ORDER BY id DESC LIMIT 1`, [customerId, serviceKey])).rows[0];
 
+const signedForInvoice = async (invoiceId) =>
+  (await q(null, `SELECT id, agreement_no, sign_token, service_key, applicant_index, service_line_key
+    FROM agreements
+    WHERE invoice_id=$1 AND status='Signed' AND sign_token IS NOT NULL
+    ORDER BY applicant_index, service_line_key, id`, [invoiceId])).rows;
+
 module.exports = {
-  approvedInvoicesForLead, pool, getTemplate, listTemplates, setTemplateDefaults, getInvoice, getCustomer, getLead, get, getForUpdate, getLive, list,
+  approvedInvoicesForLead, pool, getTemplate, listTemplates, getAgreementTemplateMappings, setTemplateDefaults, getInvoice, getCustomer, getLead, get, getForUpdate, getLive, list,
   insertDraft, updateDraftFields, deleteDraft, nextNumber, markGenerated, getPdf, getSignedFile, markSigned, markCancelled,
   getByToken, getPdfByToken, markESigned, saveScan, getScan, getScanByToken,
+  signedForInvoice,
   saveCustomerExtras, addEvent, events, signedFor, markCustomerAgreementSigned,
 };

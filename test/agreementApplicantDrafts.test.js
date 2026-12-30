@@ -1,0 +1,171 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const mockModule = (requestPath, exports) => {
+  const filename = require.resolve(requestPath);
+  const previous = require.cache[filename];
+  require.cache[filename] = { id: filename, filename, loaded: true, exports };
+  return { filename, previous };
+};
+
+test('creates separate applicant/service-line drafts with invoice-allocated totals', async (t) => {
+  const invoice = {
+    id: 41,
+    status: 'Approved',
+    customer_id: 9,
+    customer_name: 'Primary Client',
+    customer_email: 'main@example.com',
+    invoice_number: 'INV-41',
+    service_type: 'Visa Service, Spouse Service',
+    items: [
+      {
+        line_key: 'main-service', item_id: 3, description: 'Visa Service',
+        agreement_service_key: 'GOC',
+        applicant_type: 'Main Applicant', quantity: 1, amount: 1000,
+      },
+      {
+        line_key: 'spouse-service', item_id: 4, description: 'Spouse Service',
+        agreement_service_key: 'VISA_GENERAL',
+        applicant_type: 'Spouse', quantity: 1, amount: 500,
+      },
+    ],
+    pax: [
+      {
+        name: 'Primary Client', email: 'main@example.com', applicant_type: 'Main Applicant',
+        service_line_keys: ['main-service'],
+      },
+      {
+        name: 'Spouse Client', email: 'spouse@example.com', applicant_type: 'Spouse',
+        service_line_keys: ['spouse-service'],
+      },
+    ],
+    subtotal: 1500,
+    discount: 100,
+    tax_amount: 270,
+    total_amount: 1670,
+    grand_total: 1670,
+    paid_amount: 300,
+    verified_paid_amount: 300,
+    verified_paid_date: '2026-12-10',
+    balance_amount: 1370,
+    due_date: '2027-01-10',
+    payment_mode: 'UPI',
+  };
+  const rows = new Map();
+  const liveKeys = new Set();
+  let nextId = 1;
+  const repo = {
+    getTemplate: async (serviceKey) => ({
+      service_key: serviceKey,
+      name: serviceKey === 'GOC' ? 'Germany Opportunity Card' : 'Visa Service Agreement',
+      version: 1,
+      active: true,
+      defaults: { blocked_account_text: 'Rs 14 - 15 lac', refund_days_text: '45-60 Working days' },
+    }),
+    listTemplates: async () => [
+      { service_key: 'GOC', name: 'Germany Opportunity Card', active: true },
+      { service_key: 'VISA_GENERAL', name: 'Visa Service Agreement', active: true },
+    ],
+    getInvoice: async () => invoice,
+    getCustomer: async () => ({
+      id: 9, customer_id: 'CUS-9', name: 'Primary Client', email: 'main@example.com',
+      phone: '+91 90000 00000', address: '1 Main Road', city: 'Hyderabad', state: 'Telangana',
+      passport_number: 'MAIN123', father_name: 'Main Parent', date_of_birth: '1990-01-01',
+    }),
+    getLead: async () => null,
+    getLive: async (invoiceId, serviceKey, applicantIndex, serviceLineKey) => {
+      const key = `${invoiceId}:${serviceKey}:${applicantIndex}:${serviceLineKey}`;
+      const row = [...rows.values()].find((entry) => entry.live_key === key);
+      return row || null;
+    },
+    insertDraft: async (input) => {
+      const id = nextId++;
+      const liveKey = `${input.invoiceId}:${input.serviceKey}:${input.applicantIndex}:${input.serviceLineKey}`;
+      const row = {
+        id,
+        invoice_id: input.invoiceId,
+        service_key: input.serviceKey,
+        applicant_index: input.applicantIndex,
+        service_line_key: input.serviceLineKey,
+        fields: input.fields,
+        status: 'Draft',
+        live_key: liveKey,
+      };
+      rows.set(id, row);
+      liveKeys.add(liveKey);
+      return { id };
+    },
+    get: async (id) => rows.get(id),
+    addEvent: async () => {},
+    updateDraftFields: async (id, fields) => {
+      const row = rows.get(id);
+      if (!row) return null;
+      row.fields = fields;
+      return { id };
+    },
+  };
+  const mocked = [
+    mockModule('../src/repositories/agreement.repository', repo),
+    mockModule('../src/agreements', { TEMPLATES: { GOC: {}, VISA_GENERAL: {} }, render: async () => ({}) }),
+  ];
+  const servicePath = require.resolve('../src/services/agreementDoc.service');
+  const previousService = require.cache[servicePath];
+  delete require.cache[servicePath];
+  const service = require('../src/services/agreementDoc.service');
+
+  t.after(() => {
+    delete require.cache[servicePath];
+    if (previousService) require.cache[servicePath] = previousService;
+    for (const { filename, previous } of mocked) {
+      if (previous) require.cache[filename] = previous;
+      else delete require.cache[filename];
+    }
+  });
+
+  const serviceOptions = await service.servicesForInvoice(41);
+  assert.deepEqual(serviceOptions.map((option) => option.service_key), ['GOC', 'VISA_GENERAL']);
+  const mainOptions = await service.prefill(41, 'GOC', null, null, true);
+  assert.deepEqual(mainOptions.service_lines.map((line) => line.line_key), ['main-service']);
+  assert.deepEqual(mainOptions.applicants.map((person) => person.index), [0]);
+  const spouseOptions = await service.prefill(41, 'VISA_GENERAL', null, null, true);
+  assert.deepEqual(spouseOptions.service_lines.map((line) => line.line_key), ['spouse-service']);
+  await assert.rejects(
+    service.prefill(41, 'VISA_GENERAL', 0, 'main-service'),
+    /not mapped to this agreement template/,
+  );
+  await assert.rejects(
+    service.createDraft({ invoiceId: 41, serviceKey: 'VISA_GENERAL', applicantIndex: 0, serviceLineKey: 'main-service' }),
+    /not mapped to this agreement template/,
+  );
+
+  const prefill = await service.prefill(41, 'VISA_GENERAL', 1, 'spouse-service');
+  assert.equal(prefill.fields.client_name, 'Spouse Client');
+  assert.equal(prefill.fields.email, 'spouse@example.com');
+  assert.equal(prefill.fields.address, '');
+  assert.equal(prefill.fields.service_charges, 500);
+  assert.equal(prefill.fields.total_amount, 557);
+  assert.equal(prefill.fields.approved_discount, 33);
+  assert.equal(prefill.fields.gst_amount, 90);
+
+  const mainDraft = await service.createDraft({
+    invoiceId: 41, serviceKey: 'GOC', applicantIndex: 0, serviceLineKey: 'main-service', userId: 7,
+  });
+  const spouseDraft = await service.createDraft({
+    invoiceId: 41, serviceKey: 'VISA_GENERAL', applicantIndex: 1, serviceLineKey: 'spouse-service', userId: 7,
+  });
+  assert.equal(mainDraft.agreement.fields.total_amount, 1113);
+  assert.equal(spouseDraft.agreement.fields.total_amount, 557);
+  assert.equal(mainDraft.agreement.applicant_index, 0);
+  assert.equal(spouseDraft.agreement.applicant_index, 1);
+  const staleDraft = rows.get(mainDraft.agreement.id);
+  staleDraft.fields = { ...staleDraft.fields, paid_date: '' };
+  const reopened = await service.view(mainDraft.agreement.id);
+  assert.equal(reopened.agreement.fields.paid_date, '2026-12-10');
+  const saved = await service.updateDraft({ id: mainDraft.agreement.id, edits: { paid_date: '' }, userId: 7 });
+  assert.equal(saved.agreement.fields.paid_date, '2026-12-10');
+  await assert.rejects(
+    service.createDraft({ invoiceId: 41, serviceKey: 'VISA_GENERAL', applicantIndex: 1, serviceLineKey: 'spouse-service' }),
+    /already exists/,
+  );
+  assert.equal(liveKeys.size, 2);
+});

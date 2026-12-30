@@ -1,42 +1,51 @@
 // Public agreement signing page — no login. Opened via the per-agreement sign_token link.
-// Shows the consultant-uploaded scan of the printed bond paper. The client draws or types
-// a signature; the page composites it onto the bottom signature area of the scan and
-// submits the finished signed PDF. The server then marks the agreement Signed (locked).
+// Shows the generated agreement (or an uploaded paper scan). The client draws or types a
+// signature; the page stamps it into the footer on every page and submits the signed PDF.
 
 const esc = (v) => String(v === undefined || v === null ? '' : v)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-const page = ({ token, agreementNo, serviceName, clientName, status, hasScan }) => `<!doctype html>
+const page = ({ token, agreementNo, serviceName, clientName, status, hasScan, zones }) => `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sign Agreement ${esc(agreementNo)}</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <style>
-  *{box-sizing:border-box} body{margin:0;font-family:Arial,Helvetica,sans-serif;background:#f4f6f8;color:#1a1a1a}
-  .wrap{max-width:900px;margin:0 auto;padding:16px}
-  .card{background:#fff;border:1px solid #e0e0e0;border-radius:12px;padding:18px;margin-bottom:14px}
-  h1{font-size:20px;margin:0 0 4px} .sub{color:#666;font-size:14px;margin-bottom:12px}
-  .badge{display:inline-block;padding:3px 10px;border-radius:20px;font-size:12px;font-weight:700;background:#fff3e0;color:#e65100}
-  #doc{width:100%;background:#fff}
-  #doc canvas{display:block;width:100%;height:auto;margin:0 auto 8px;border:1px solid #ddd}
-  #doc img{display:block;width:100%;height:auto;margin:0 auto 8px;border:1px solid #ddd}
-  .sigwrap{border:1.5px dashed #999;border-radius:8px;background:#fff;padding:8px;margin-top:6px}
+  *{box-sizing:border-box} body{margin:0;font-family:Arial,Helvetica,sans-serif;background:#f2f5f7;color:#1c2b36}
+  .wrap{max-width:980px;margin:0 auto;padding:24px}
+  .topbar{display:flex;align-items:center;justify-content:space-between;margin:0 0 18px;padding:0 2px}
+  .brand{font-size:15px;font-weight:800;letter-spacing:.09em;color:#173b55}
+  .brand span{display:block;margin-top:3px;font-size:10px;font-weight:500;letter-spacing:.13em;color:#71808d}
+  .secure{font-size:12px;color:#627383}
+  .card{background:#fff;border:1px solid #dfe6eb;border-radius:14px;padding:22px;margin-bottom:16px;box-shadow:0 5px 18px rgba(27,52,70,.055)}
+  .signHeader{border-top:4px solid #197b8e}
+  h1{font-size:22px;line-height:1.25;margin:0 0 8px;color:#173b55}
+  .sub{color:#687987;font-size:14px;line-height:1.5;margin-bottom:2px}
+  .badge{display:inline-block;padding:5px 11px;border-radius:20px;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;background:#fff4df;color:#98630c}
+  #doc{width:100%;background:#eef2f4;border-radius:8px;padding:12px}
+  #doc canvas{display:block;width:100%;height:auto;margin:0 auto 12px;border:1px solid #d8e0e5;box-shadow:0 2px 9px rgba(15,35,50,.12);background:#fff}
+  #doc img{display:block;width:100%;height:auto;margin:0 auto 12px;border:1px solid #d8e0e5;box-shadow:0 2px 9px rgba(15,35,50,.12);background:#fff}
+  .sigwrap{border:1px solid #b9c9d2;border-radius:9px;background:#fbfcfd;padding:8px;margin-top:8px}
   canvas#sig{width:100%;height:170px;touch-action:none;cursor:crosshair;display:block}
-  input[type=text]{width:100%;padding:10px;border:1px solid #ccc;border-radius:8px;margin-top:8px;font-size:15px}
-  button.go{width:100%;padding:13px;margin-top:12px;border:0;border-radius:8px;background:#0f9b8e;color:#fff;font-size:16px;font-weight:700;cursor:pointer}
-  button.go:disabled{background:#aaa;cursor:default}
-  .small{font-size:12px;color:#777;margin-top:8px;text-align:center}
-  #msg{margin-top:10px;font-size:15px;font-weight:600;display:none}
-  .done{text-align:center;padding:30px 10px}
-  .done h2{color:#1b6e35}
-  .wait{text-align:center;padding:40px 10px;color:#555}
-  .dl{display:inline-block;margin-top:10px;padding:9px 18px;border:1px solid #0f9b8e;border-radius:8px;color:#0f9b8e;text-decoration:none;font-weight:700;font-size:14px}
-  .dl:hover{background:#0f9b8e;color:#fff}
+  input[type=text]{width:100%;padding:12px;border:1px solid #cbd6dd;border-radius:8px;margin-top:8px;font-size:15px;color:#1c2b36}
+  input[type=text]:focus{outline:2px solid rgba(25,123,142,.2);border-color:#197b8e}
+  button.go{width:100%;padding:14px;margin-top:14px;border:0;border-radius:8px;background:#176d7d;color:#fff;font-size:15px;font-weight:700;cursor:pointer}
+  button.go:hover{background:#125968}
+  button.go:disabled{background:#aab7bf;cursor:default}
+  .small{font-size:12px;color:#71808d;margin-top:8px;text-align:center;line-height:1.5}
+  #msg{margin-top:10px;font-size:14px;font-weight:600;display:none}
+  .done{text-align:center;padding:34px 20px}
+  .done h2{color:#246743}
+  .wait{text-align:center;padding:48px 20px;color:#586b79}
+  .dl{display:inline-block;margin-top:12px;padding:10px 17px;border:1px solid #197b8e;border-radius:8px;color:#176d7d;text-decoration:none;font-weight:700;font-size:13px}
+  .dl:hover{background:#176d7d;color:#fff}
+  @media(max-width:640px){.wrap{padding:14px}.card{padding:16px;border-radius:11px}h1{font-size:19px}.secure{font-size:11px}#doc{padding:6px}}
 </style></head><body>
 <div class="wrap">
-  <div class="card">
-    <h1>Service Agreement — ${esc(agreementNo)}</h1>
+  <div class="topbar"><div class="brand">VJC OVERSEAS<span>DIGITAL AGREEMENTS</span></div><div class="secure">Secure agreement portal</div></div>
+  <div class="card signHeader">
+    <h1>Service Agreement</h1>
     <div class="sub">${esc(serviceName)} · Client: ${esc(clientName)} · <span class="badge">${esc(status)}</span></div>
     ${status === 'Generated' && hasScan ? `<a class="dl" href="${token}/scan" download>Download agreement</a>` : ''}
   </div>
@@ -58,7 +67,7 @@ const page = ({ token, agreementNo, serviceName, clientName, status, hasScan }) 
       <div class="sigwrap"><canvas id="sig"></canvas></div>
       <input type="text" id="typeName" maxlength="80" placeholder="Or type name here to render signature" oninput="renderTyped()">
     </div>
-    <p class="small" style="text-align:left">Your signature will be placed in the signature area at the bottom of the agreement.</p>
+    <p class="small" style="text-align:left">Your signature will be placed in the signature area at the bottom of every page.</p>
     <button class="go" id="btnSign" onclick="submitSign()">Submit signature</button>
     <div id="msg"></div>
     <div class="small">This link is unique to this agreement. Once signed, the agreement cannot be changed.</div>
@@ -75,6 +84,10 @@ const page = ({ token, agreementNo, serviceName, clientName, status, hasScan }) 
 const TOKEN = ${JSON.stringify(token)};
 const SCAN_MIME = ${JSON.stringify(hasScan ? 'scan' : '')};
 const BASE = location.pathname.replace(/\\/$/, '');
+// Signature zones measured when the agreement PDF was generated: fractions of each page
+// where the document reserves space for a signature. kind 'client' is stamped on signing;
+// kind 'consultant' already holds the consultant's uploaded signature in the PDF.
+const ZONES = ${JSON.stringify(Array.isArray(zones) ? zones : [])};
 const pageCanvases = [];
 
 // ---------- signature pad ----------
@@ -153,26 +166,40 @@ async function renderPdf(blob, doc){
 }
 
 // ---------- composite + submit ----------
-// Signature stamp zone on the LAST page (fractions of page width/height).
-// Tune these if the bond-paper signature box sits elsewhere.
-// Measured from the generated agreement PDF (last page): the empty client signature
-// box sits at ~80-84.3% height, ~11-41% width — above the "Signature of client" label
-// and clear of the frame border at 88.5%.
-const SIG = { x: 0.14, y: 0.80, w: 0.26, h: 0.043 };
+// Client signature zones: measured positions stored with the agreement. Agreements generated
+// before zone measurement fall back to the repeated footer signature box on every page.
+function clientZones(){
+  const measured = ZONES.filter((z) => z && z.kind === 'client' && Number.isFinite(z.page));
+  if (measured.length) return measured;
+  return pageCanvases.map((_, i) => ({ page: i, x: 0.10, y: 0.872, w: 0.27, h: 0.037 }));
+}
+function wrapFor(pc){
+  if (pc.wrap) return pc.wrap;
+  const wrap = document.createElement('div');
+  wrap.style.position = 'relative';
+  pc.canvas.parentNode.insertBefore(wrap, pc.canvas);
+  wrap.appendChild(pc.canvas);
+  pc.wrap = wrap;
+  return wrap;
+}
 function addSignatureGuide(){
-  for (const last of pageCanvases){
-    if (last.guide) continue;
-    last.guide = true;
-    const wrap = document.createElement('div');
-    wrap.style.position = 'relative';
-    last.canvas.parentNode.insertBefore(wrap, last.canvas);
-    wrap.appendChild(last.canvas);
+  clientZones().forEach((z) => {
+    const pc = pageCanvases[z.page];
+    if (!pc) return;
     const box = document.createElement('div');
     box.className = 'sigguide';
-    box.style.cssText = 'position:absolute;left:' + (SIG.x*100) + '%;top:' + (SIG.y*100) + '%;width:' + (SIG.w*100) + '%;height:' + (SIG.h*100) + '%;border:2px dashed #e65100;background:rgba(230,81,0,0.06);pointer-events:none';
+    box.style.cssText = 'position:absolute;left:' + (z.x * 100) + '%;top:' + (z.y * 100) + '%;width:' + (z.w * 100) + '%;height:' + (z.h * 100) + '%;border:2px dashed #e65100;background:rgba(230,81,0,0.06);pointer-events:none';
     box.innerHTML = '<span style="position:absolute;top:2px;left:6px;font-size:12px;color:#e65100;font-weight:700">Signature here</span>';
-    wrap.appendChild(box);
-  }
+    wrapFor(pc).appendChild(box);
+  });
+}
+function stampZone(pc, z){
+  const c = pc.canvas;
+  const lc = c.getContext('2d');
+  const zx = z.x * c.width, zy = z.y * c.height, zw = z.w * c.width, zh = z.h * c.height;
+  const s = Math.min(zw / cv.width, zh / cv.height);
+  const w = cv.width * s, h = cv.height * s;
+  lc.drawImage(cv, zx + (zw - w) / 2, zy + (zh - h) / 2, w, h);
 }
 async function submitSign(){
   const name = document.getElementById('signerName').value.trim();
@@ -181,11 +208,10 @@ async function submitSign(){
   if (!pageCanvases.length) return msg('The agreement is still loading, try again', false);
   const btn = document.getElementById('btnSign'); btn.disabled = true;
   try {
-    // stamp the signature into the signature area of EVERY page (the footer repeats)
-    for (const pc of pageCanvases){
-      const c = pc.canvas;
-      const lc = c.getContext('2d');
-      lc.drawImage(cv, c.width * SIG.x, c.height * SIG.y, c.width * SIG.w, c.height * SIG.h);
+    // stamp the signature into every reserved client signature area
+    for (const z of clientZones()){
+      const pc = pageCanvases[z.page];
+      if (pc) stampZone(pc, z);
     }
 
     const { jsPDF } = window.jspdf;

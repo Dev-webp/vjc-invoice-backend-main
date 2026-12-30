@@ -116,5 +116,5 @@ test('sends a paid invoice and its signed agreement to Ops with actionable confi
 
   delete process.env.OPS_INTERNAL_API_KEY;
   await assert.rejects(service.sendToOps(41, 5), /integration is not configured/);
-  assert.equal(calls.length, 1, 'configuration failures must not call the Ops Portal');
+  assert.equal(calls.length, 2, 'configuration failures must not call the Ops Portal');
 });

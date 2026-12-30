@@ -140,13 +140,11 @@ test('creates separate applicant/service-line drafts with invoice-allocated tota
     service.createDraft({ invoiceId: 41, serviceKey: 'VISA_GENERAL', applicantIndex: 0, serviceLineKey: 'main-service' }),
     /not mapped to this agreement template/,
   );
-  await assert.rejects(
-    service.createDraft({
-      invoiceId: 41, serviceKey: 'VISA_GENERAL', applicantIndex: 0,
-      serviceLineKey: 'main-service', allowUnmappedTemplate: true,
-    }),
-    /not mapped to this agreement template/,
-  );
+  const overrideDraft = await service.createDraft({
+    invoiceId: 41, serviceKey: 'VISA_GENERAL', applicantIndex: 0,
+    serviceLineKey: 'main-service', allowUnmappedTemplate: true, userId: 7,
+  });
+  assert.equal(overrideDraft.agreement.fields.manual_template_override, true);
 
   const prefill = await service.prefill(41, 'VISA_GENERAL', 1, 'spouse-service');
   assert.equal(prefill.fields.client_name, 'Spouse Client');
@@ -177,7 +175,7 @@ test('creates separate applicant/service-line drafts with invoice-allocated tota
     service.createDraft({ invoiceId: 41, serviceKey: 'VISA_GENERAL', applicantIndex: 1, serviceLineKey: 'spouse-service' }),
     /already exists/,
   );
-  assert.equal(liveKeys.size, 2);
+  assert.equal(liveKeys.size, 3);
 
   invoice = {
     ...invoice,

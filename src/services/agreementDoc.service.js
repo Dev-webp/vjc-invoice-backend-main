@@ -126,7 +126,7 @@ const allocationForAgreement = (plan, serviceKey, applicantIndex, serviceLineKey
   ));
   if (!allocation) throw new AgreementError('This applicant is not assigned to the selected invoice service line', 422);
   if (allocation.service_line.agreement_service_key !== serviceKey) {
-    if (allowUnmappedTemplate && !allocation.service_line.agreement_service_key) return allocation;
+    if (allowUnmappedTemplate) return allocation;
     throw new AgreementError('The selected invoice service line is not mapped to this agreement template. Check the service mapping before creating the agreement.', 422);
   }
   return allocation;
@@ -138,9 +138,7 @@ const prefill = async (invoiceId, serviceKey, applicantIndex = null, serviceLine
   const inv = await mustInvoice(invoiceId);
   const plan = await invoiceAllocation(inv);
   const serviceLines = plan.serviceLines
-    .filter(({ item }) => allowUnmappedTemplate
-      ? !item.agreement_service_key
-      : item.agreement_service_key === serviceKey)
+    .filter(({ item }) => allowUnmappedTemplate || item.agreement_service_key === serviceKey)
     .map(({ item }) => ({
     line_key: item.line_key,
     description: item.description || 'Service',
@@ -198,7 +196,7 @@ const createDraft = async ({ invoiceId, serviceKey, applicantIndex = 0, serviceL
   }
   const { fields } = await draftFor(inv, template, allocation);
   const merged = F.applyEdits(fields, edits);
-  merged.manual_template_override = !allocation.service_line.agreement_service_key;
+  merged.manual_template_override = allocation.service_line.agreement_service_key !== serviceKey;
   const signToken = crypto.randomBytes(20).toString('hex');
   let row;
   try {
@@ -250,7 +248,7 @@ const updateDraft = async ({ id, edits, userId }) => {
   const invoice = await repo.getInvoice(a.invoice_id);
   const plan = await invoiceAllocation(invoice);
   const allocation = allocationForAgreement(plan, a.service_key, a.applicant_index, a.service_line_key, true);
-  next.manual_template_override = !allocation.service_line.agreement_service_key;
+  next.manual_template_override = allocation.service_line.agreement_service_key !== a.service_key;
   if (Number(next.payments_received ?? next.paid_amount) > 0 && invoice?.verified_paid_date) {
     next.paid_date = String(invoice.verified_paid_date).slice(0, 10);
   }

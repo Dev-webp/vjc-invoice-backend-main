@@ -707,9 +707,11 @@ const invoiceService = {
     const mappedServiceKeys = new Set(
       mappedItems.map((item) => String(item?.agreement_service_key || '').trim()).filter(Boolean),
     );
-    if (!mappedServiceKeys.size) {
-      throw new Error('Map this invoice’s service lines to agreement templates before sending it to Ops');
-    }
+    const serviceMappingByLine = new Map(
+      mappedItems
+        .filter((item) => item?.line_key)
+        .map((item) => [String(item.line_key), String(item.agreement_service_key || '').trim() || null]),
+    );
 
     const custRes = await pool.query(
       `SELECT phone, service_type FROM customers WHERE id = $1`,
@@ -722,10 +724,18 @@ const invoiceService = {
     if (!signedAgreements.length) {
       throw new Error('Agreement not signed by the client yet — cannot send to Ops');
     }
-    if (signedAgreements.some((agreement) => !mappedServiceKeys.has(agreement.service_key))) {
+    const agreementMatchesInvoice = (agreement) => {
+      const lineKey = String(agreement.service_line_key || '');
+      if (serviceMappingByLine.has(lineKey)) {
+        const mappedKey = serviceMappingByLine.get(lineKey);
+        return mappedKey ? mappedKey === agreement.service_key : Boolean(agreement.service_key);
+      }
+      return mappedServiceKeys.has(agreement.service_key);
+    };
+    if (signedAgreements.some((agreement) => !agreementMatchesInvoice(agreement))) {
       throw new Error('This invoice has signed agreements for services that do not match its mapped invoice lines. Review them before sending to Ops');
     }
-    const matchingAgreements = signedAgreements.filter((agreement) => mappedServiceKeys.has(agreement.service_key));
+    const matchingAgreements = signedAgreements.filter(agreementMatchesInvoice);
     if (!matchingAgreements.length) {
       throw new Error('A signed agreement matching this invoice’s mapped service lines is required before sending to Ops');
     }

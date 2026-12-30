@@ -9,7 +9,7 @@ const mockModule = (requestPath, exports) => {
 };
 
 test('creates separate applicant/service-line drafts with invoice-allocated totals', async (t) => {
-  const invoice = {
+  let invoice = {
     id: 41,
     status: 'Approved',
     customer_id: 9,
@@ -124,6 +124,9 @@ test('creates separate applicant/service-line drafts with invoice-allocated tota
 
   const serviceOptions = await service.servicesForInvoice(41);
   assert.deepEqual(serviceOptions.map((option) => option.service_key), ['GOC', 'VISA_GENERAL']);
+  const invoiceOptions = await service.invoiceServiceOptions(41);
+  assert.deepEqual(invoiceOptions.services.map((option) => option.service_key), ['GOC', 'VISA_GENERAL']);
+  assert.deepEqual(invoiceOptions.unmapped_service_line_keys, []);
   const mainOptions = await service.prefill(41, 'GOC', null, null, true);
   assert.deepEqual(mainOptions.service_lines.map((line) => line.line_key), ['main-service']);
   assert.deepEqual(mainOptions.applicants.map((person) => person.index), [0]);
@@ -135,6 +138,13 @@ test('creates separate applicant/service-line drafts with invoice-allocated tota
   );
   await assert.rejects(
     service.createDraft({ invoiceId: 41, serviceKey: 'VISA_GENERAL', applicantIndex: 0, serviceLineKey: 'main-service' }),
+    /not mapped to this agreement template/,
+  );
+  await assert.rejects(
+    service.createDraft({
+      invoiceId: 41, serviceKey: 'VISA_GENERAL', applicantIndex: 0,
+      serviceLineKey: 'main-service', allowUnmappedTemplate: true,
+    }),
     /not mapped to this agreement template/,
   );
 
@@ -168,4 +178,41 @@ test('creates separate applicant/service-line drafts with invoice-allocated tota
     /already exists/,
   );
   assert.equal(liveKeys.size, 2);
+
+  invoice = {
+    ...invoice,
+    id: 42,
+    items: [{
+      line_key: 'unmapped-service',
+      item_id: 5,
+      description: 'Unmapped Service',
+      agreement_service_key: null,
+      applicant_type: 'Main Applicant',
+      quantity: 1,
+      amount: 1000,
+    }],
+    pax: [{
+      name: 'Primary Client',
+      email: 'main@example.com',
+      applicant_type: 'Main Applicant',
+      service_line_keys: ['unmapped-service'],
+    }],
+  };
+  const unmappedOptions = await service.invoiceServiceOptions(42);
+  assert.deepEqual(unmappedOptions.services, []);
+  assert.deepEqual(unmappedOptions.unmapped_service_line_keys, ['unmapped-service']);
+  assert.deepEqual(unmappedOptions.all_services.map((option) => option.service_key), ['GOC', 'VISA_GENERAL']);
+  const manualPicker = await service.prefill(42, 'GOC', null, null, true, true);
+  assert.deepEqual(manualPicker.service_lines.map((line) => line.line_key), ['unmapped-service']);
+  const manualPrefill = await service.prefill(42, 'GOC', 0, 'unmapped-service', false, true);
+  assert.equal(manualPrefill.fields.service_line_label, 'Unmapped Service');
+  const manualDraft = await service.createDraft({
+    invoiceId: 42,
+    serviceKey: 'GOC',
+    applicantIndex: 0,
+    serviceLineKey: 'unmapped-service',
+    allowUnmappedTemplate: true,
+    userId: 7,
+  });
+  assert.equal(manualDraft.agreement.fields.manual_template_override, true);
 });

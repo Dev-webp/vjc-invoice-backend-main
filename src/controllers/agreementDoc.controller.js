@@ -47,10 +47,10 @@ module.exports = {
   clientSign: wrap(async (req, res) => ok(res, await svc.clientSign({ token: req.params.token, signedPdf: req.body?.signed_pdf, signerName: req.body?.signer_name, signature: req.body?.signature }))),
   clientUpload: wrap(async (req, res) => ok(res, await svc.clientUpload({ token: req.params.token, file: req.file }))),
   services: wrap(async (req, res) => {
-    const services = req.query.invoice_id
-      ? await svc.servicesForInvoice(Number(req.query.invoice_id))
-      : await svc.listServices();
-    return ok(res, { services });
+    if (req.query.invoice_id) {
+      return ok(res, await svc.invoiceServiceOptions(Number(req.query.invoice_id)));
+    }
+    return ok(res, { services: await svc.listServices() });
   }),
   prefill: wrap(async (req, res) => ok(res, await svc.prefill(
     Number(req.query.invoice_id),
@@ -58,12 +58,14 @@ module.exports = {
     req.query.applicant_index === undefined ? null : Number(req.query.applicant_index),
     req.query.service_line_key === undefined ? null : String(req.query.service_line_key),
     req.query.list_only === 'true',
+    req.query.allow_unmapped_template === 'true',
   ))),
   create: wrap(async (req, res) => ok(res, await svc.createDraft({
     invoiceId: Number(req.body.invoice_id),
     serviceKey: String(req.body.service_key || ''),
     applicantIndex: Number(req.body.applicant_index ?? 0),
     serviceLineKey: String(req.body.service_line_key || 'primary'),
+    allowUnmappedTemplate: req.body.allow_unmapped_template === true,
     edits: req.body.fields || {},
     userId: uid(req),
   }))),

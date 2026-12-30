@@ -89,6 +89,23 @@ test('sends a paid invoice and its signed agreement to Ops with actionable confi
   signedAgreements = [{ sign_token: 'wrong-service-token', service_key: 'CANADA_PR' }];
   await assert.rejects(service.sendToOps(41, 5), /do not match its mapped invoice lines/);
   assert.equal(calls.length, 1, 'a mismatched signed agreement must not be sent to Ops');
+
+  invoice = {
+    ...invoice,
+    items: [{ line_key: 'manual-line', item_id: 4, agreement_service_key: null }],
+  };
+  signedAgreements = [{
+    sign_token: 'manual-token',
+    service_key: 'GOC',
+    service_line_key: 'manual-line',
+  }];
+  await service.sendToOps(41, 5);
+  assert.equal(calls.length, 2, 'a signed manual-template agreement may proceed for its unmapped invoice line');
+
+  invoice = {
+    ...invoice,
+    items: [{ item_id: 3, agreement_service_key: 'VISA_GENERAL' }],
+  };
   signedAgreements = [{ sign_token: 'signed-token', service_key: 'VISA_GENERAL' }];
   invoice = { ...invoice, sent_to_ops: true };
   await assert.rejects(service.sendToOps(41, 5), /already been sent/);

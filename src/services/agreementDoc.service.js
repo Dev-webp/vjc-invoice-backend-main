@@ -106,24 +106,41 @@ const servicesForInvoice = async (invoiceId) => {
   return (await listServices()).filter((service) => serviceKeys.has(service.service_key));
 };
 
-const allocationForAgreement = (plan, serviceKey, applicantIndex, serviceLineKey) => {
+const invoiceServiceOptions = async (invoiceId) => {
+  const inv = await mustInvoice(invoiceId);
+  const plan = await invoiceAllocation(inv);
+  const allServices = await listServices();
+  const serviceKeys = new Set(plan.serviceLines.map(({ item }) => item.agreement_service_key).filter(Boolean));
+  return {
+    services: allServices.filter((service) => serviceKeys.has(service.service_key)),
+    all_services: allServices,
+    unmapped_service_line_keys: plan.serviceLines
+      .filter(({ item }) => !item.agreement_service_key)
+      .map(({ item }) => item.line_key),
+  };
+};
+
+const allocationForAgreement = (plan, serviceKey, applicantIndex, serviceLineKey, allowUnmappedTemplate = false) => {
   const allocation = plan.allocations.find((entry) => (
     entry.applicant_index === applicantIndex && entry.service_line_key === serviceLineKey
   ));
   if (!allocation) throw new AgreementError('This applicant is not assigned to the selected invoice service line', 422);
   if (allocation.service_line.agreement_service_key !== serviceKey) {
+    if (allowUnmappedTemplate && !allocation.service_line.agreement_service_key) return allocation;
     throw new AgreementError('The selected invoice service line is not mapped to this agreement template. Check the service mapping before creating the agreement.', 422);
   }
   return allocation;
 };
 
 // What the form shows: the prefilled values, the branches, and any live agreement already there.
-const prefill = async (invoiceId, serviceKey, applicantIndex = null, serviceLineKey = null, listOnly = false) => {
+const prefill = async (invoiceId, serviceKey, applicantIndex = null, serviceLineKey = null, listOnly = false, allowUnmappedTemplate = false) => {
   const template = await mustTemplate(serviceKey);
   const inv = await mustInvoice(invoiceId);
   const plan = await invoiceAllocation(inv);
   const serviceLines = plan.serviceLines
-    .filter(({ item }) => item.agreement_service_key === serviceKey)
+    .filter(({ item }) => allowUnmappedTemplate
+      ? !item.agreement_service_key
+      : item.agreement_service_key === serviceKey)
     .map(({ item }) => ({
     line_key: item.line_key,
     description: item.description || 'Service',
@@ -155,7 +172,7 @@ const prefill = async (invoiceId, serviceKey, applicantIndex = null, serviceLine
   if (applicantIndex === null || !serviceLineKey) {
     throw new AgreementError('Choose an applicant and an assigned invoice service line', 400);
   }
-  const allocation = allocationForAgreement(plan, serviceKey, applicantIndex, serviceLineKey);
+  const allocation = allocationForAgreement(plan, serviceKey, applicantIndex, serviceLineKey, allowUnmappedTemplate);
   const existing = await repo.getLive(inv.id, serviceKey, applicantIndex, serviceLineKey);
   const { fields } = await draftFor(inv, template, allocation);
   return {
@@ -168,19 +185,20 @@ const prefill = async (invoiceId, serviceKey, applicantIndex = null, serviceLine
   };
 };
 
-const createDraft = async ({ invoiceId, serviceKey, applicantIndex = 0, serviceLineKey = 'primary', edits = {}, userId }) => {
+const createDraft = async ({ invoiceId, serviceKey, applicantIndex = 0, serviceLineKey = 'primary', allowUnmappedTemplate = false, edits = {}, userId }) => {
   const template = await mustTemplate(serviceKey);
   const inv = await mustInvoice(invoiceId);
   if (!Number.isInteger(applicantIndex) || applicantIndex < 0 || !serviceLineKey) {
     throw new AgreementError('Choose an applicant and an assigned invoice service line', 400);
   }
   const plan = await invoiceAllocation(inv);
-  const allocation = allocationForAgreement(plan, serviceKey, applicantIndex, serviceLineKey);
+  const allocation = allocationForAgreement(plan, serviceKey, applicantIndex, serviceLineKey, allowUnmappedTemplate);
   if (await repo.getLive(inv.id, serviceKey, applicantIndex, serviceLineKey)) {
     throw new AgreementError('An agreement already exists for this applicant, service and invoice line', 409);
   }
   const { fields } = await draftFor(inv, template, allocation);
   const merged = F.applyEdits(fields, edits);
+  merged.manual_template_override = !allocation.service_line.agreement_service_key;
   const signToken = crypto.randomBytes(20).toString('hex');
   let row;
   try {
@@ -230,6 +248,9 @@ const updateDraft = async ({ id, edits, userId }) => {
   if (!rules.canEdit(a)) throw new AgreementError('This agreement is locked and cannot be edited', 409);
   const next = F.applyEdits(a.fields, edits);
   const invoice = await repo.getInvoice(a.invoice_id);
+  const plan = await invoiceAllocation(invoice);
+  const allocation = allocationForAgreement(plan, a.service_key, a.applicant_index, a.service_line_key, true);
+  next.manual_template_override = !allocation.service_line.agreement_service_key;
   if (Number(next.payments_received ?? next.paid_amount) > 0 && invoice?.verified_paid_date) {
     next.paid_date = String(invoice.verified_paid_date).slice(0, 10);
   }
@@ -251,7 +272,7 @@ const generate = async ({ id, userId }) => {
   if (!rules.canGenerate(a)) throw new AgreementError('This agreement has already been generated', 409);
   const invoice = await mustInvoice(a.invoice_id);
   const plan = await invoiceAllocation(invoice);
-  allocationForAgreement(plan, a.service_key, a.applicant_index, a.service_line_key);
+  allocationForAgreement(plan, a.service_key, a.applicant_index, a.service_line_key, true);
   const problems = F.validateFields(a.fields, a.service_key);
   if (problems.length) throw new AgreementError('Please complete the agreement first', 422, { problems });
   const t = await mustTemplate(a.service_key);
@@ -339,7 +360,7 @@ const recreateFromCancelled = async ({ id, userId }) => {
   if (a.status !== 'Cancelled') throw new AgreementError('Only a cancelled agreement can be recreated', 409);
   const invoice = await mustInvoice(a.invoice_id);
   const plan = await invoiceAllocation(invoice);
-  allocationForAgreement(plan, a.service_key, a.applicant_index, a.service_line_key);
+  allocationForAgreement(plan, a.service_key, a.applicant_index, a.service_line_key, true);
   if (await repo.getLive(a.invoice_id, a.service_key, a.applicant_index, a.service_line_key)) {
     throw new AgreementError('A live agreement already exists', 409);
   }
@@ -497,7 +518,7 @@ const updateDefaults = async ({ serviceKey, defaults, userId }) => {
 };
 
 module.exports = {
-  AgreementError, listServices, servicesForInvoice, prefill, createDraft, view, updateDraft, previewPdf, generate, downloadPdf,
+  AgreementError, listServices,   servicesForInvoice, invoiceServiceOptions, prefill, createDraft, view, updateDraft, previewPdf, generate, downloadPdf,
   uploadSigned, downloadSigned, cancel, recreateFromCancelled, calibrationPdf, eligible, listFor, history, signedCheck, updateDefaults,
   signPageHtml, publicPdf, publicScan, publicSignedFile, uploadScan, clientSign, clientUpload,
 };

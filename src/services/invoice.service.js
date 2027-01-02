@@ -75,11 +75,9 @@ const buildInclusiveSnapshot = (data, includeDiscountAddons = false) => {
   const additionalPricing = additionalTaxablePaise > 0
     ? priceInclusive({ feePaise: additionalTaxablePaise, rateBp })
     : { base: 0, gst: 0 };
-  const passThroughPaise = includeDiscountAddons
-    ? invoiceItems
+  const passThroughPaise = invoiceItems
     .filter((item) => item && item.taxable === false)
-    .reduce((sum, item) => sum + toPaise(item.amount || 0), 0)
-    : 0;
+    .reduce((sum, item) => sum + toPaise(item.amount || 0), 0);
   const basePaise = priced.base + additionalPricing.base;
   const gstPaise = priced.gst + additionalPricing.gst;
   const taxablePayablePaise = priced.payable + additionalTaxablePaise;
@@ -119,6 +117,34 @@ const parseArray = (value) => {
 const paxNames = (value) => parseArray(value)
   .map((traveler) => String(typeof traveler === 'string' ? traveler : traveler?.name || '').trim())
   .filter(Boolean);
+
+const getInvoicePaymentEntries = async (invoiceId) => {
+  const query = `SELECT amount, payment_mode, reference, paid_date,
+                        refund_policy_acknowledged, refund_policy_acknowledged_at
+                   FROM payment_entries
+                  WHERE invoice_id = $1
+                    AND verification_status = 'Verified'
+                    AND legacy = FALSE
+                  ORDER BY paid_date, id`;
+  try {
+    return await pool.query(query, [invoiceId]);
+  } catch (err) {
+    if (err.code !== '42703' || !String(err.message || '').includes('refund_policy_acknowledged')) {
+      throw err;
+    }
+
+    console.warn('Payment policy acknowledgment columns are unavailable; apply the invoice policy migration to include them in PDFs.');
+    return pool.query(
+      `SELECT amount, payment_mode, reference, paid_date
+         FROM payment_entries
+        WHERE invoice_id = $1
+          AND verification_status = 'Verified'
+          AND legacy = FALSE
+        ORDER BY paid_date, id`,
+      [invoiceId]
+    );
+  }
+};
 
 const matchesApprovedDiscountDetails = (request, data) => {
   const invoiceItems = Array.isArray(data.items) ? data.items : [];
@@ -183,6 +209,78 @@ const matchesApprovedDiscountDetails = (request, data) => {
   ) && JSON.stringify(paxNames(data.pax)) === JSON.stringify(paxNames(request.pax));
 };
 
+const buildInvoicePrintPayload = async (invoice, customerDetails = {}) => {
+  const items = parseArray(invoice.items);
+  const itemIds = [...new Set([
+    ...items.map((item) => item?.item_id).filter((id) => id != null),
+    invoice.item_id,
+  ].filter((id) => id != null).map(Number))];
+  const missingSac = items.some((item) => item?.item_id != null && !item.sac)
+    || (invoice.item_id != null && !items.some((item) => item?.item_id != null));
+  const [catalogResult, paymentResult, discountResult] = await Promise.all([
+    missingSac && itemIds.length
+      ? pool.query('SELECT id, sac FROM items WHERE id = ANY($1)', [itemIds])
+      : Promise.resolve({ rows: [] }),
+    getInvoicePaymentEntries(invoice.id),
+    invoice.discount_request_id
+      ? pool.query('SELECT discount_code FROM discount_requests WHERE id = $1', [invoice.discount_request_id])
+      : Promise.resolve({ rows: [] }),
+  ]);
+  const sacById = new Map(catalogResult.rows.map((item) => [String(item.id), item.sac]));
+  const printItems = items.map((item, index) => ({
+    ...item,
+    sac: item.sac || sacById.get(String(item.item_id))
+      || (index === 0 ? sacById.get(String(invoice.item_id)) : null)
+      || null,
+  }));
+
+  return {
+    ...invoice,
+    items: printItems,
+    payment_entries: paymentResult.rows,
+    discount_code: invoice.discount_code || discountResult.rows[0]?.discount_code || null,
+    customer_id: customerDetails.customer_id || invoice.customer_id,
+    customer_phone: customerDetails.phone || invoice.customer_phone,
+    customer_address: customerDetails.address
+      ? `${customerDetails.address}${customerDetails.city ? ', ' + customerDetails.city : ''}${customerDetails.state ? ', ' + customerDetails.state : ''}`
+      : invoice.customer_address,
+    customer_gstin: customerDetails.gstin || invoice.customer_gstin,
+    customer_country: customerDetails.country || invoice.customer_country || 'India',
+    place_of_supply: customerDetails.state || invoice.place_of_supply || null,
+  };
+};
+
+const sendApprovedInvoiceToClient = async (approved, pdfBuffer) => {
+  let customerDetails = {};
+  try {
+    const custRes = await pool.query(
+      `SELECT customer_id, phone, address, city, state, gstin
+       FROM customers WHERE id = $1`,
+      [approved.customer_id]
+    );
+    if (custRes.rows.length > 0) {
+      customerDetails = custRes.rows[0];
+    }
+  } catch (err) {
+    console.log('⚠️ Could not fetch customer details for mail:', err.message);
+  }
+
+  const invoicePrintDetails = await buildInvoicePrintPayload(approved, customerDetails);
+  const mailPayload = {
+    ...invoicePrintDetails,
+    customer_id: customerDetails.customer_id || approved.customer_id,
+    customer_phone: customerDetails.phone || approved.customer_phone,
+    customer_address: customerDetails.address
+      ? `${customerDetails.address}${customerDetails.city ? ', ' + customerDetails.city : ''}${customerDetails.state ? ', ' + customerDetails.state : ''}`
+      : approved.customer_address,
+    customer_gstin: customerDetails.gstin || approved.customer_gstin,
+    customer_country: customerDetails.country || approved.customer_country || 'India',
+    place_of_supply: customerDetails.state || approved.place_of_supply || null,
+  };
+
+  await emailService.sendClientInvoiceMail(mailPayload, pdfBuffer);
+};
+
 const invoiceService = {
 
   getAllInvoices: async ({ role, userId }) => {
@@ -194,16 +292,71 @@ const invoiceService = {
   createInvoice: async (data, actor) => {
     // Customer first: an invoice needs a saved customer (and the lead's customer, when from a lead).
     const custRow = data.customer_id
-      ? (await pool.query('SELECT id, lead_id FROM customers WHERE id = $1', [data.customer_id])).rows[0]
+      ? (await pool.query('SELECT id, lead_id, type, gstin FROM customers WHERE id = $1', [data.customer_id])).rows[0]
       : null;
     const custErrors = customerGateErrors({ customer: custRow, leadId: data.lead_id });
     if (custErrors.length) throw new Error(custErrors.join('; '));
+    if (custRow?.type === 'Business' && !String(custRow.gstin || '').trim()) {
+      throw new Error('Customer GSTIN is required for a B2B invoice');
+    }
 
     const invoice_number = await generateInvoiceNumber(data.created_by);
     const chairman_token = generateToken();
 
-    // Never accept a snapshot from the request body; only the server sets it.
+    const allocation = normalizeInvoiceAllocation({
+      items: data.items,
+      pax: data.pax,
+      customerName: data.customer_name,
+      customerEmail: data.customer_email,
+    });
+    if (allocation.problems.length) {
+      throw new Error(`Applicant/service allocation is incomplete: ${allocation.problems.join(' ')}`);
+    }
+    const itemIds = agreementServiceMapping.itemIds(allocation.items);
+    const catalogItemIds = [...new Set([...itemIds, data.item_id].filter((id) => id != null).map(Number))];
+    const catalogResult = catalogItemIds.length
+      ? await pool.query('SELECT id, gst_rate_bp, sac FROM items WHERE id = ANY($1)', [catalogItemIds])
+      : { rows: [] };
+    const catalogById = new Map(catalogResult.rows.map((item) => [String(item.id), item]));
+    const catalogServiceLines = allocation.items.filter((item) => item?.item_id != null);
+    if (!catalogServiceLines.length && data.item_id != null) {
+      catalogServiceLines.push({ item_id: data.item_id });
+    }
+    if (catalogServiceLines.some((item) => !catalogById.has(String(item.item_id)))) {
+      throw new Error('One or more selected services are no longer available in the service catalog');
+    }
+    const catalogRateBps = catalogServiceLines.map((line) => {
+      const rate = catalogById.get(String(line.item_id)).gst_rate_bp;
+      if (rate === null || rate === undefined) {
+        throw new Error('A selected service has no GST rate configured');
+      }
+      const rateBp = Number(rate);
+      if (!Number.isInteger(rateBp) || rateBp < 0) {
+        throw new Error('A selected service has an invalid GST rate configured');
+      }
+      return rateBp;
+    });
+    if (new Set(catalogRateBps).size > 1) {
+      throw new Error('All catalog services on one invoice must use the same GST rate');
+    }
+    const catalogRateBp = catalogRateBps[0];
     const isDiscountInvoice = Boolean(data.discount_request_id);
+
+    data = {
+      ...data,
+      ...(!isDiscountInvoice && catalogRateBp !== undefined
+        ? { tax_percent: catalogRateBp / 100 }
+        : {}),
+      items: allocation.items.map((item, index) => ({
+        ...item,
+        sac: item.sac || catalogById.get(String(item.item_id))?.sac
+          || (index === 0 ? catalogById.get(String(data.item_id))?.sac : null)
+          || null,
+      })),
+      pax: allocation.applicants,
+    };
+
+    // Never accept a snapshot from the request body; only the server sets it.
     let pricing = { price_snapshot: null };
     if (data.invoice_type === 'Excluding Tax') {
       pricing = buildExclusiveSnapshot(data, isDiscountInvoice);
@@ -222,6 +375,9 @@ const invoiceService = {
       if (!matchesApprovedDiscountDetails(rows[0], data)) {
         throw new Error('Invoice travelers and add-on lines must match the approved discount request');
       }
+      if (catalogRateBp !== undefined && catalogRateBp !== Number(rows[0].gst_rate_bp)) {
+        throw new Error('The service catalog GST rate differs from the approved discount');
+      }
       const errors = checkApprovalForInvoice({
         request: rows[0],
         now: new Date(),
@@ -238,21 +394,38 @@ const invoiceService = {
       pricing.price_snapshot.approved_expires_at = rows[0].expires_at;
     }
 
-    const allocation = normalizeInvoiceAllocation({
-      items: data.items,
-      pax: data.pax,
-      customerName: data.customer_name,
-      customerEmail: data.customer_email,
-    });
-    if (allocation.problems.length) {
-      throw new Error(`Applicant/service allocation is incomplete: ${allocation.problems.join(' ')}`);
-    }
-    const itemIds = agreementServiceMapping.itemIds(allocation.items);
     const mappings = await agreementRepository.getAgreementTemplateMappings(itemIds);
     data = {
       ...data,
-      items: agreementServiceMapping.snapshot(allocation.items, mappings),
-      pax: allocation.applicants,
+      items: agreementServiceMapping.snapshot(data.items, mappings),
+    };
+
+    const initialPaidAmount = Number(data.paid_amount || 0);
+    if (!Number.isFinite(initialPaidAmount) || initialPaidAmount < 0) {
+      throw new Error('Paid amount must be a non-negative number');
+    }
+    const initialPaidPaise = toPaise(initialPaidAmount);
+    if (initialPaidPaise > toPaise(pricing.grand_total || 0)) {
+      throw new Error('Initial payment cannot exceed the invoice total');
+    }
+    if (initialPaidPaise > 0 && data.refund_policy_acknowledged !== true) {
+      throw new Error('Confirm that the customer received and accepted the refund policy before recording payment');
+    }
+    if (initialPaidPaise > 0 && !data.payment_date) {
+      throw new Error('Payment date is required when an initial payment is recorded');
+    }
+    if (initialPaidPaise > 0 && !String(data.payment_mode || '').trim()) {
+      throw new Error('Payment mode is required when an initial payment is recorded');
+    }
+    if (initialPaidPaise > 0 && data.payment_mode !== 'Cash' && !String(data.reference_no || '').trim()) {
+      throw new Error('Transaction reference is required for this payment mode');
+    }
+    data = {
+      ...data,
+      paid_date: initialPaidPaise > 0 ? data.payment_date : null,
+      refund_policy_acknowledged: initialPaidPaise > 0,
+      refund_policy_acknowledged_at: initialPaidPaise > 0 ? new Date() : null,
+      refund_policy_acknowledged_by: initialPaidPaise > 0 ? (actor?.id || data.created_by || null) : null,
     };
 
     let invoice;
@@ -296,6 +469,9 @@ const invoiceService = {
     if (!invoice) throw new Error('Invalid token');
     if (invoice.status !== 'Pending') throw new Error('Already processed');
 
+    const pdfBuffer = invoice.is_discount_only
+      ? null
+      : (await invoiceService.getInvoicePdfBuffer(invoice.id)).pdfBuffer;
     const approved = await invoiceRepository.approve(token);
     if (!approved) throw new Error('Already processed'); // another chairman decided first
 
@@ -321,35 +497,7 @@ const invoiceService = {
     // NEW — generate Agreement PDF once per customer (first approval only)
     await invoiceService._generateAgreementIfNeeded(approved);
 
-    // ── Customer mail కి కావాల్సిన full details fetch చేయి (Bill To section) ──
-    // approved.customer_id ఇక్కడ customers.id (numeric FK), display Client ID కాదు
-    let customerDetails = {};
-    try {
-      const custRes = await pool.query(
-        `SELECT customer_id, phone, address, city, state, gstin
-         FROM customers WHERE id = $1`,
-        [approved.customer_id]
-      );
-      if (custRes.rows.length > 0) {
-        customerDetails = custRes.rows[0];
-      }
-    } catch (err) {
-      console.log('⚠️ Could not fetch customer details for mail:', err.message);
-    }
-
-    const mailPayload = {
-      ...approved,
-      customer_id: customerDetails.customer_id || approved.customer_id,
-      customer_phone: customerDetails.phone || approved.customer_phone,
-      customer_address: customerDetails.address
-        ? `${customerDetails.address}${customerDetails.city ? ', ' + customerDetails.city : ''}${customerDetails.state ? ', ' + customerDetails.state : ''}`
-        : approved.customer_address,
-      customer_gstin: customerDetails.gstin || approved.customer_gstin,
-      customer_country: customerDetails.country || approved.customer_country || 'India',
-    };
-
-    // Client కి mail పంపు
-    await emailService.sendClientInvoiceMail(mailPayload);
+    await sendApprovedInvoiceToClient(approved, pdfBuffer);
     return approved;
   },
 
@@ -389,7 +537,10 @@ const invoiceService = {
     if (!invoice) throw new Error('Invoice not found');
     if (invoice.status !== 'Pending') throw new Error('Already processed');
 
-       const approved = await invoiceRepository.approveById(id);
+    const pdfBuffer = invoice.is_discount_only
+      ? null
+      : (await invoiceService.getInvoicePdfBuffer(invoice.id)).pdfBuffer;
+    const approved = await invoiceRepository.approveById(id);
     if (!approved) throw new Error('Already processed'); // another chairman decided first
 
     if (approved.is_discount_only) {
@@ -413,32 +564,7 @@ const invoiceService = {
     // NEW — generate Agreement PDF once per customer (first approval only)
     await invoiceService._generateAgreementIfNeeded(approved);
 
-    let customerDetails = {};
-    try {
-      const custRes = await pool.query(
-        `SELECT customer_id, phone, address, city, state, gstin
-         FROM customers WHERE id = $1`,
-        [approved.customer_id]
-      );
-      if (custRes.rows.length > 0) {
-        customerDetails = custRes.rows[0];
-      }
-    } catch (err) {
-      console.log('⚠️ Could not fetch customer details for mail:', err.message);
-    }
-
-    const mailPayload = {
-      ...approved,
-      customer_id: customerDetails.customer_id || approved.customer_id,
-      customer_phone: customerDetails.phone || approved.customer_phone,
-      customer_address: customerDetails.address
-        ? `${customerDetails.address}${customerDetails.city ? ', ' + customerDetails.city : ''}${customerDetails.state ? ', ' + customerDetails.state : ''}`
-        : approved.customer_address,
-      customer_gstin: customerDetails.gstin || approved.customer_gstin,
-      customer_country: customerDetails.country || approved.customer_country || 'India',
-    };
-
-    await emailService.sendClientInvoiceMail(mailPayload);
+    await sendApprovedInvoiceToClient(approved, pdfBuffer);
     return approved;
   },
 
@@ -471,19 +597,10 @@ const invoiceService = {
       console.log('⚠️ Could not fetch customer details for PDF:', err.message);
     }
 
-    const payload = {
-      ...invoice,
-      customer_id: customerDetails.customer_id || invoice.customer_id,
-      customer_phone: customerDetails.phone || invoice.customer_phone,
-      customer_address: customerDetails.address
-        ? `${customerDetails.address}${customerDetails.city ? ', ' + customerDetails.city : ''}${customerDetails.state ? ', ' + customerDetails.state : ''}`
-        : invoice.customer_address,
-      customer_gstin: customerDetails.gstin || invoice.customer_gstin,
-      customer_country: customerDetails.country || invoice.customer_country || 'India',
-    };
+    const payload = await buildInvoicePrintPayload(invoice, customerDetails);
 
     const html = emailService.buildClientInvoiceHtml(payload);
-    const pdfBuffer = await pdfService.generatePdfFromHtml(html);
+    const pdfBuffer = await pdfService.generateInvoicePdf(html);
 
     return { pdfBuffer, invoice_number: invoice.invoice_number };
   },
@@ -508,19 +625,10 @@ const invoiceService = {
       console.log('⚠️ Could not fetch customer details for preview PDF:', err.message);
     }
 
-    const payload = {
-      ...invoice,
-      customer_id: customerDetails.customer_id || invoice.customer_id,
-      customer_phone: customerDetails.phone || invoice.customer_phone,
-      customer_address: customerDetails.address
-        ? `${customerDetails.address}${customerDetails.city ? ', ' + customerDetails.city : ''}${customerDetails.state ? ', ' + customerDetails.state : ''}`
-        : invoice.customer_address,
-      customer_gstin: customerDetails.gstin || invoice.customer_gstin,
-      customer_country: customerDetails.country || invoice.customer_country || 'India',
-    };
+    const payload = await buildInvoicePrintPayload(invoice, customerDetails);
 
         const html = emailService.buildClientInvoiceHtml(payload);
-    const pdfBuffer = await pdfService.generatePdfFromHtml(html);
+    const pdfBuffer = await pdfService.generateInvoicePdf(html);
 
     return { pdfBuffer, invoice_number: invoice.invoice_number };
   },
@@ -552,8 +660,6 @@ const invoiceService = {
         balance_amount: approved.balance_amount,
         paid_date: approved.invoice_date,
         agreement_number: approved.invoice_number,
-        // NEW — link the client can open to review + digitally sign the agreement
-        sign_link: `${process.env.INVOICE_APP_PUBLIC_URL || 'https://invoice.vjcoverseas.com'}/api/invoices/agreement-sign/${approved.chairman_token}`,
       };
 
       const html = agreementService.buildAgreementHtml(agreementData);
@@ -707,9 +813,11 @@ const invoiceService = {
     const mappedServiceKeys = new Set(
       mappedItems.map((item) => String(item?.agreement_service_key || '').trim()).filter(Boolean),
     );
-    if (!mappedServiceKeys.size) {
-      throw new Error('Map this invoice’s service lines to agreement templates before sending it to Ops');
-    }
+    const serviceMappingByLine = new Map(
+      mappedItems
+        .filter((item) => item?.line_key)
+        .map((item) => [String(item.line_key), String(item.agreement_service_key || '').trim() || null]),
+    );
 
     const custRes = await pool.query(
       `SELECT phone, service_type FROM customers WHERE id = $1`,
@@ -722,10 +830,18 @@ const invoiceService = {
     if (!signedAgreements.length) {
       throw new Error('Agreement not signed by the client yet — cannot send to Ops');
     }
-    if (signedAgreements.some((agreement) => !mappedServiceKeys.has(agreement.service_key))) {
+    const agreementMatchesInvoice = (agreement) => {
+      const lineKey = String(agreement.service_line_key || '');
+      if (serviceMappingByLine.has(lineKey)) {
+        const mappedKey = serviceMappingByLine.get(lineKey);
+        return mappedKey ? mappedKey === agreement.service_key : Boolean(agreement.service_key);
+      }
+      return mappedServiceKeys.has(agreement.service_key);
+    };
+    if (signedAgreements.some((agreement) => !agreementMatchesInvoice(agreement))) {
       throw new Error('This invoice has signed agreements for services that do not match its mapped invoice lines. Review them before sending to Ops');
     }
-    const matchingAgreements = signedAgreements.filter((agreement) => mappedServiceKeys.has(agreement.service_key));
+    const matchingAgreements = signedAgreements.filter(agreementMatchesInvoice);
     if (!matchingAgreements.length) {
       throw new Error('A signed agreement matching this invoice’s mapped service lines is required before sending to Ops');
     }
@@ -942,63 +1058,45 @@ document.getElementById('submitBtn').addEventListener('click', function(){
 </body></html>`;
   },
 
-  // NEW — saves the client's e-signature. Throws (and saves nothing) if
-  // already signed, so an agreement can only ever be signed exactly once —
-  // no edit, no overwrite, no re-sign.
-  signAgreementByToken: async (token, { signature, signedName }) => {
-    if (!signedName || !signedName.trim()) {
-      throw new Error('Full name is required to sign');
-    }
-
-    const invoice = await invoiceRepository.getByToken(token);
-    if (!invoice) throw new Error('Invalid or expired link');
-
-    const custRes = await pool.query(
-      `SELECT id, agreement_generated, agreement_signed FROM customers WHERE id = $1`,
-      [invoice.customer_id]
-    );
-    const cust = custRes.rows[0];
-    if (!cust || !cust.agreement_generated) {
-      throw new Error('Agreement not yet generated for this customer');
-    }
-    if (cust.agreement_signed) {
-      throw new Error('This agreement has already been signed and cannot be signed again');
-    }
-
-    await pool.query(
-      `UPDATE customers SET
-        agreement_signed = true,
-        agreement_signature = $1,
-        agreement_signed_name = $2,
-        agreement_signed_at = NOW()
-       WHERE id = $3`,
-      [signature || null, signedName.trim(), cust.id]
-    );
-
-    return { ok: true };
+  signAgreementByToken: async () => {
+    throw new Error('Legacy signing is disabled. Use the OTP-protected agreement portal.');
   },
 
-  // NEW — for the dashboard "Agreement Link" dropdown item: returns the
-  // shareable signing link + current signed status, so it can be copied
-  // and sent to the client manually (WhatsApp / mail / anything).
+  getSecureAgreementLinkForLegacyToken: async (token) => {
+    const invoice = await invoiceRepository.getByToken(token);
+    if (!invoice) throw new Error('Invalid or expired link');
+    const result = await pool.query(
+      `SELECT sign_token, status FROM agreements
+        WHERE invoice_id=$1 AND status IN ('Generated','Signed')
+        ORDER BY id DESC LIMIT 1`,
+      [invoice.id]
+    );
+    const agreement = result.rows[0];
+    if (!agreement?.sign_token) throw new Error('The secure customer agreement has not been generated yet');
+    const base = String(process.env.INVOICE_APP_PUBLIC_URL || 'https://invoice.vjcoverseas.com')
+      .trim().replace(/\/+$/, '').replace(/\/api$/, '');
+    return `${base}/api/agreements/public/${encodeURIComponent(agreement.sign_token)}`;
+  },
+
+  // Dashboard link uses the customer-verified signing portal, never the legacy token.
   getAgreementLinkInfo: async (invoiceId) => {
     const invoice = await invoiceRepository.getById(invoiceId);
     if (!invoice) throw new Error('Invoice not found');
-
-    const custRes = await pool.query(
-      `SELECT agreement_generated, agreement_signed, agreement_signed_at
-       FROM customers WHERE id = $1`,
-      [invoice.customer_id]
+    const result = await pool.query(
+      `SELECT sign_token, status, signed_at FROM agreements
+        WHERE invoice_id=$1 AND status IN ('Generated','Signed')
+        ORDER BY id DESC LIMIT 1`,
+      [invoice.id]
     );
-    const cust = custRes.rows[0];
-    if (!cust || !cust.agreement_generated) {
-      throw new Error('Agreement not yet generated for this customer');
-    }
+    const agreement = result.rows[0];
+    if (!agreement?.sign_token) throw new Error('Secure agreement not generated yet');
+    const base = String(process.env.INVOICE_APP_PUBLIC_URL || 'https://invoice.vjcoverseas.com')
+      .trim().replace(/\/+$/, '').replace(/\/api$/, '');
 
     return {
-      link: `${process.env.INVOICE_APP_PUBLIC_URL || 'https://invoice.vjcoverseas.com'}/api/invoices/agreement-sign/${invoice.chairman_token}`,
-      signed: !!cust.agreement_signed,
-      signed_at: cust.agreement_signed_at || null,
+      link: `${base}/api/agreements/public/${encodeURIComponent(agreement.sign_token)}`,
+      signed: agreement.status === 'Signed',
+      signed_at: agreement.signed_at || null,
     };
   },
 };

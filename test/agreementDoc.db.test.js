@@ -29,7 +29,7 @@ test('agreement life cycle', async (t) => {
   if (itemIds.length) {
     await pool.query('UPDATE items SET agreement_service_key=$1 WHERE id=ANY($2::int[])', ['GOC', itemIds]);
   }
-  await pool.query('TRUNCATE agreement_events, agreements RESTART IDENTITY');
+  await pool.query('TRUNCATE agreement_signing_otps, agreement_signed_file_revisions, agreement_events, agreements RESTART IDENTITY');
   await pool.query(`UPDATE agreement_templates SET defaults='{"blocked_account_text":"Rs 14 - 15 lac","refund_days_text":"45-60 Working days","print_offset_x_mm":0,"print_offset_y_mm":0}'`);
   await pool.query('ALTER SEQUENCE agreement_no_seq RESTART');
   await pool.query(`UPDATE customers SET father_name=NULL, passport_number=NULL`);
@@ -131,7 +131,7 @@ test('agreement life cycle', async (t) => {
   await t.test('case officer gate stays closed until signed', async () => {
     assert.equal((await svc.signedCheck({ customerId: 1, serviceKey: 'GOC' })).signed, false);
   });
-  await t.test('signed upload: bad files refused, good file accepted once', async () => {
+  await t.test('signed upload: validate PDFs and archive a replaced signed copy', async () => {
     await rejects(svc.uploadSigned({ id, method: 'Physical', file: null, userId: 7 }), /Attach/);
     await rejects(svc.uploadSigned({ id, method: 'Maybe', file: { buffer: PDF, size: PDF.length, originalname: 'a.pdf' }, userId: 7 }), /Physical or Uploaded/);
     const fake = Buffer.from('not a pdf at all');
@@ -139,12 +139,48 @@ test('agreement life cycle', async (t) => {
     const s = await svc.uploadSigned({ id, method: 'Physical', file: { buffer: PDF, size: PDF.length, originalname: 'scan 1.pdf' }, userId: 7 });
     assert.equal(s.agreement.status, 'Signed');
     assert.equal(s.agreement.sign_method, 'Physical');
-    await rejects(svc.uploadSigned({ id, method: 'Physical', file: { buffer: PDF, size: PDF.length, originalname: 'b.pdf' }, userId: 7 }), /unsigned/);
+    const replacementPdf = Buffer.from('%PDF-1.7 replacement signed copy');
+    const replacement = await svc.uploadSigned({
+      id, method: 'Uploaded',
+      file: { buffer: replacementPdf, size: replacementPdf.length, originalname: 'replacement.pdf' },
+      userId: 8,
+    });
+    assert.equal(replacement.agreement.status, 'Signed');
+    assert.equal(replacement.agreement.sign_method, 'Uploaded');
+    const revisions = await pool.query(
+      'SELECT signed_file_data, sign_method, archived_by FROM agreement_signed_file_revisions WHERE agreement_id=$1',
+      [id],
+    );
+    assert.equal(revisions.rows.length, 1);
+    assert.equal(revisions.rows[0].signed_file_data.toString(), PDF.toString());
+    assert.equal(revisions.rows[0].sign_method, 'Physical');
+    assert.equal(revisions.rows[0].archived_by, 8);
+    assert.equal((await svc.downloadSigned({ id, userId: 7 })).buffer.toString(), replacementPdf.toString());
+    const invoiceOpsState = (await pool.query(
+      'SELECT sent_to_ops FROM invoices WHERE id=(SELECT invoice_id FROM agreements WHERE id=$1)',
+      [id],
+    )).rows[0];
+    await pool.query(
+      'UPDATE invoices SET sent_to_ops=TRUE WHERE id=(SELECT invoice_id FROM agreements WHERE id=$1)',
+      [id],
+    );
+    try {
+      await rejects(svc.uploadSigned({
+        id, method: 'Uploaded',
+        file: { buffer: PDF, size: PDF.length, originalname: 'after-ops.pdf' },
+        userId: 8,
+      }), /sent to Ops/);
+    } finally {
+      await pool.query(
+        'UPDATE invoices SET sent_to_ops=$2 WHERE id=(SELECT invoice_id FROM agreements WHERE id=$1)',
+        [id, invoiceOpsState.sent_to_ops],
+      );
+    }
     await assert.rejects(pool.query(`UPDATE agreements SET signed_file_data='\\x00' WHERE id=$1`, [id]), /cannot be changed/);
     assert.equal((await svc.signedCheck({ customerId: 1, serviceKey: 'GOC' })).signed, true);
     assert.equal((await svc.downloadSigned({ id, userId: 7 })).mime, 'application/pdf');
   });
-  await t.test('only the chairman cancels, with a reason; then a fresh draft can be made', async () => {
+  await t.test('only the chairman can cancel a signed agreement, with a reason; then a fresh draft can be made', async () => {
     await rejects(svc.cancel({ id, reason: 'wrong amount', role: 'staff', userId: 8 }), /chairman/);
     await rejects(svc.cancel({ id, reason: 'no', role: 'chairman', userId: 1 }), /reason/);
     const c = await svc.cancel({ id, reason: 'Wrong amount typed', role: 'chairman', userId: 1 });

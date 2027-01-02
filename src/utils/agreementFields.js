@@ -32,6 +32,16 @@ const buildDraftFields = ({
   now = new Date(),
 }) => {
   const defaults = template.defaults || {};
+  const priceSnapshot = (() => {
+    if (invoice.price_snapshot && typeof invoice.price_snapshot === 'object') return invoice.price_snapshot;
+    if (typeof invoice.price_snapshot !== 'string') return null;
+    try {
+      const parsed = JSON.parse(invoice.price_snapshot);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  })();
   const isPrimaryApplicant = Number(applicant.index || 0) === 0;
   const applicantName = text(applicant.name) || text(customer.name);
   const applicantEmail = text(applicant.email) || (isPrimaryApplicant ? text(customer.email) : '');
@@ -44,6 +54,10 @@ const buildDraftFields = ({
   const approvedDiscount = Math.round(Number(invoice.discount || 0)) || 0;
   const gst = Math.round(Number(invoice.tax_amount || 0)) || 0;
   const total = Math.round(Number(invoice.grand_total ?? invoice.total_amount ?? 0)) || 0;
+  const visaThirdPartyValue = invoice.visa_third_party_charges;
+  const visaThirdPartyCharges = visaThirdPartyValue === undefined || visaThirdPartyValue === null
+    ? 0
+    : Math.round(Number(visaThirdPartyValue));
   const verifiedPaid = Number(invoice.verified_paid_amount);
   const invoicePaid = Number(invoice.paid_amount);
   const paidSource = Number.isFinite(verifiedPaid) && verifiedPaid > 0
@@ -81,6 +95,11 @@ const buildDraftFields = ({
     service_label: text(defaults.service_label || template.name),
     service_charges: serviceCharges,
     approved_discount: approvedDiscount,
+    approved_discount_code: text(
+      invoice.approved_discount_code || invoice.discount_code || invoice.discount_request_code
+      || priceSnapshot?.discount_code,
+    ),
+    visa_third_party_charges: visaThirdPartyCharges,
     gst_amount: gst,
     gst_percent: Number(invoice.tax_percent || 0) || 0,
     payments_received: paid,
@@ -193,6 +212,7 @@ const validateFields = (f, serviceKey = 'GOC') => {
   const invoiceAmounts = [
     ['Service charges', f.service_charges],
     ['Approved discount', f.approved_discount],
+    ['Visa / third-party charges', f.visa_third_party_charges ?? 0],
     ['GST', f.gst_amount],
     ['Payments received', f.payments_received ?? f.paid_amount],
     ['Outstanding balance', f.outstanding_balance ?? f.due_amount],

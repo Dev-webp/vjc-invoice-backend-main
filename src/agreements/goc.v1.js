@@ -5,10 +5,10 @@
 //  - the refund line that stopped at "(An English test may be" now ends after "English language test."
 //  - the label on the due-amount line reads "Due Date" (the Word file said "Paid Date")
 // Blocked account amount and the refund clearing time are filled from the agreement's own fields.
-const { esc, longDate, dotDate, slashDate } = require('./html');
-const { formatIndian } = require('../utils/amountWords');
+const { esc, longDate, slashDate } = require('./html');
 const { getBranch } = require('./branches');
 const { renderWitnessBlock } = require('./witnesses');
+const { invoiceDetailsRows } = require('./invoiceDetails');
 
 const SERVICE_KEY = 'GOC';
 const VERSION = 1;
@@ -34,7 +34,74 @@ const partyBlock = (f) => {
   )).join('')}</div>`;
 };
 
-const page1 = (f) => `
+const renderEditableContentPage = (source, fields) => {
+  const branch = getBranch(fields.branch_key);
+  const values = {
+    'agreement date': longDate(fields.agreement_date).replace(/<[^>]+>/g, ''),
+    'blocked account amount': fields.blocked_account_text || '',
+    'branch address': branch.address_lines.join(' '),
+    'company name': branch.company_line.replace(/^M\/s /, ''),
+    'jurisdiction city': branch.jurisdiction_city,
+    'refund clearing time': fields.refund_days_text || '',
+  };
+  const text = String(source || '').replace(/\[([^\]]+)\]/g, (placeholder, label) => (
+    Object.prototype.hasOwnProperty.call(values, label.trim().toLowerCase())
+      ? values[label.trim().toLowerCase()]
+      : placeholder
+  ));
+  const unresolved = [...new Set(text.match(/\[[^\]]+\]/g) || [])];
+  if (unresolved.length) throw new Error(`Agreement GOC has unresolved placeholders: ${unresolved.join(', ')}`);
+
+  const blocks = [];
+  let paragraph = [];
+  const flush = () => {
+    if (!paragraph.length) return;
+    blocks.push(`<p>${esc(paragraph.join(' '))}</p>`);
+    paragraph = [];
+  };
+  const lines = text.split(/\r?\n/).map((line) => line.trim());
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (!line) { flush(); continue; }
+    if (/^-\s+/.test(line)) {
+      flush();
+      const items = [];
+      while (index < lines.length && /^-\s+/.test(lines[index])) {
+        items.push(`<li>${esc(lines[index].replace(/^-\s+/, ''))}</li>`);
+        index += 1;
+      }
+      index -= 1;
+      blocks.push(`<ul class="dot">${items.join('')}</ul>`);
+      continue;
+    }
+    if (
+      /^[A-Z0-9][A-Z0-9 .():/-]*$/.test(line)
+      || /^(?:\d+[.)]\s+)?(?:Terms and conditions|Scope of Services|Communications|Assessment|Guarantee of Visa|Fees Payable|Refund Policy|Blocked Account|Complaints|NOTICE|FORCE MAJEURE|Validity and Transfer|All disputes)\b/i.test(line)
+      || /:\s*$/.test(line)
+    ) {
+      flush();
+      blocks.push(`<p class="h"><u>${esc(line)}</u></p>`);
+      continue;
+    }
+    if (/^(?:[a-z]\)|[A-Z]\.|[0-9]+\))\s*/.test(line)) {
+      flush();
+      blocks.push(`<p class="ind">${esc(line)}</p>`);
+      continue;
+    }
+    paragraph.push(line);
+  }
+  flush();
+  return blocks.join('');
+};
+
+const page1Terms = () => `
+  <p>Here in after VJC Overseas is referred to as “First Party” and client is referred to as “Second Party".</p>
+  <p>Whereas First Party is into Migration and Education consultancy services to countries such as Canada, Australia, USA &amp; Germany etc. offering integrated package of services to students/clients who wish to study/settle abroad for Education/immigration.</p>
+  <p>Whereas Second Party is the student/immigrant who intend to apply for Germany Opportunity Card and approached the First Party for processing; AND Whereas First Party agreed for the same on the following:</p>
+  <p class="h"><u>Terms and conditions of services:</u></p>
+  <p class="ind">a) VJC Overseas would assist and guide you towards getting the visa for the respective country. However, the final decision is that of a visa granting authority based on the information / document evidence furnished in your visa application.</p>`;
+
+const page1 = (f, sourcePage) => `
   <h1 class="title">GERMANY OPPORTUNITY CARD SERVICE AGREEMENT</h1>
   <p>This Deed of SERVICE AGREEMENT is made and executed on this day <b>${longDate(f.agreement_date)}</b> at ${esc(getBranch(f.branch_key).city)} between:</p>
   <p class="party"><b>${esc(getBranch(f.branch_key).company_line)},</b><br>
@@ -43,21 +110,10 @@ const page1 = (f) => `
   ${partyBlock(f)}
   <div class="serviceDetailsTitle">Details of service</div>
   <div class="serviceDetailsTable">
-    <div class="serviceDetailsRow"><b>Service</b><span>${esc(f.service_label)}</span></div>
-    <div class="serviceDetailsRow"><b>Payment mode</b><span>${esc(f.payment_mode || 'Online / Cash')}</span></div>
-    <div class="serviceDetailsRow"><b>Service charges</b><span>₹${formatIndian(f.service_charges)}</span></div>
-    ${Number(f.approved_discount) > 0 ? `<div class="serviceDetailsRow"><b>Approved discount (if any)</b><span>₹${formatIndian(f.approved_discount)}</span></div>` : ''}
-    <div class="serviceDetailsRow"><b>GST${f.gst_percent ? ` (${esc(f.gst_percent)}%)` : ''}</b><span>₹${formatIndian(f.gst_amount)}</span></div>
-    <div class="serviceDetailsRow"><b>Total amount</b><span>₹${formatIndian(f.total_amount)}</span></div>
-    <div class="serviceDetailsRow"><b>Payments received</b><span>₹${formatIndian(f.payments_received ?? f.paid_amount)}${Number(f.payments_received ?? f.paid_amount) > 0 ? ` on ${dotDate(f.paid_date)}` : ' (no payments received)'}</span></div>
-    <div class="serviceDetailsRow"><b>Outstanding balance</b><span>₹${formatIndian(f.outstanding_balance ?? f.due_amount)}${Number(f.outstanding_balance ?? f.due_amount) > 0 ? ` due on ${dotDate(f.due_date)}` : ' (no balance due)'}</span></div>
+    ${invoiceDetailsRows(f).map(({ label, value }) => `<div class="serviceDetailsRow"><b>${esc(label)}</b><span>${esc(value)}</span></div>`).join('')}
   </div>
-  <p class="invoiceSourceNote">Service charges, approved discounts, GST, payments received, outstanding balance and due dates are automatically fetched from the approved invoice.</p>
-  <p>Here in after VJC Overseas is referred to “First Party” and client is referred to “Second Party".</p>
-  <p>Whereas First Party is into Migration and Education consultancy services to countries such as Canada, Australia, USA &amp; Germany etc. offering integrated package of services to students/clients who wish to study/settle abroad for Education/immigration.</p>
-  <p>Whereas Second Party is the student/immigrant who intend to apply for Germany Opportunity Card and approached the First Party for processing; AND Whereas First Party agreed for the same on the following:</p>
-  <p class="h"><u>Terms and conditions of services:</u></p>
-  <p class="ind">a) VJC Overseas would assist and guide you towards getting the visa for the respective country. However, the final decision is that of a visa granting authority based on the information / document evidence furnished in your visa application.</p>`;
+  <p class="invoiceSourceNote">Service charges, approved discounts and codes, Visa / Third-Party Charges, GST, payments received, outstanding balance and due dates are automatically fetched from the approved invoice.</p>
+  ${sourcePage === undefined ? page1Terms() : renderEditableContentPage(sourcePage, f)}`;
 
 const page2 = () => `
   <p class="h"><u>Terms and conditions of services (continued):</u></p>
@@ -140,5 +196,14 @@ const page6 = (f) => `
 module.exports = {
   SERVICE_KEY,
   VERSION,
-  pages: (f) => [page1(f), page2(), page3(), page4(f), page5(f), page6(f)],
+  pages: (f, sourcePages) => {
+    if (sourcePages === undefined) return [page1(f), page2(), page3(), page4(f), page5(f), page6(f)];
+    if (!Array.isArray(sourcePages) || sourcePages.length < 1) throw new Error('Agreement GOC needs at least one editable text page');
+    const pages = [
+      page1(f, sourcePages[0]),
+      ...sourcePages.slice(1).map((page) => renderEditableContentPage(page, f)),
+    ];
+    pages[pages.length - 1] += renderWitnessBlock(f);
+    return pages;
+  },
 };

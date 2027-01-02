@@ -1,6 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const templates = require('../src/agreements/sourceTemplates');
+const sourceTemplateContent = require('../src/agreements/sourceTemplates.json');
+const { render } = require('../src/agreements');
 const legacyGoc = require('../src/agreements/goc.v1');
 const fields = require('../src/utils/agreementFields');
 const { withWords } = fields;
@@ -36,6 +38,7 @@ test('source agreements fill client, invoice and template placeholders', () => {
       now: new Date('2026-12-12T09:00:00Z'),
     });
     const pages = templates[serviceKey].pages(withWords(draft));
+    const agreementText = pages.join('\n');
     assert.equal(pages.length, pageCount);
     assert.ok(pages[0].includes('Test Client'));
     assert.ok(pages[0].includes('P1234567'));
@@ -44,7 +47,32 @@ test('source agreements fill client, invoice and template placeholders', () => {
     assert.equal(draft.invoice_number, 'INV-2026-0012');
     assert.ok(pages[0].includes('1,000'));
     assert.ok(pages.every((page) => !/\[[^\]]+\]/.test(page)), `${serviceKey} has an unfilled template field`);
+    assert.doesNotMatch(agreementText, /cash payments carry no GST|only where payment is made online|visa fees and government charges carry no GST/i, serviceKey);
+    if (['GOC_PDF', 'VISA_GENERAL', 'CANADA_DEPENDENT', 'AUSTRALIA_PR', 'CANADA_PR'].includes(serviceKey)) {
+      assert.match(agreementText, /GST, if applicable, will be charged as shown on the approved invoice and in accordance with applicable tax law\. Payment method does not determine GST treatment\./, serviceKey);
+    }
   }
+});
+
+test('edited source pages override the defaults and carry their template version', async () => {
+  const serviceKey = 'VISA_GENERAL';
+  const draft = fields.buildDraftFields({
+    customer: { name: 'Template Editor Client', address: '1 Test Road' },
+    invoice: { invoice_number: 'INV-TEMPLATE', total_amount: 1000, paid_amount: 0 },
+    template: { service_key: serviceKey, name: 'Visa Service Agreement', defaults: {} },
+    now: new Date('2026-12-12T09:00:00Z'),
+  });
+  const editedPages = [...sourceTemplateContent[serviceKey].pages];
+  editedPages[0] += '\nADMIN EDITED MASTER CLAUSE.';
+  const result = await render(serviceKey, draft, {}, {
+    htmlOnly: true,
+    templatePages: editedPages,
+    templateVersion: 7,
+  });
+
+  assert.equal(result.version, 7);
+  assert.ok(result.html.includes('ADMIN EDITED MASTER CLAUSE.'));
+  assert.doesNotThrow(() => templates[serviceKey].pages(withWords(draft), editedPages.slice(0, 1)));
 });
 
 test('branch selection updates company addresses in every source agreement', () => {
@@ -141,12 +169,43 @@ test('source-PDF GOC stays separate from the legacy GOC and includes the editabl
   assert.match(pages[0], /Germany Opportunity Card/);
   assert.match(pages[2], /45 to 60 working days/);
   assert.match(pages[2], /14 to 15 lakh/);
+  assert.match(pages.join('\n'), /Resume marketing assistance for job search \(complimentary service for three \(3\) months only\)\./);
   assert.doesNotMatch(pages.join(''), /sourceSignatureGrid|Signature of Authorized Representative|Signature of Client\/Applicant/);
   assert.ok(pages.every((page) => !/\[[^\]]+\]/.test(page)));
   const partyDetails = templates.GOC_PDF.pages(withWords({ ...draft, show_email: false, show_phone: false }))[0];
   assert.match(partyDetails, /<b>Mail ID:<\/b><span>client@example\.com<\/span>/);
   assert.match(partyDetails, /<b>Phone Number:<\/b><span>\+91 90000 00000<\/span>/);
   assert.notEqual(templates.GOC_PDF.SERVICE_KEY, legacyGoc.SERVICE_KEY);
+});
+
+test('Australia PR refund policy replaces the previous skill-assessment refund terms', () => {
+  const draft = fields.buildDraftFields({
+    customer: { name: 'Test Client' },
+    invoice: { total_amount: 1000 },
+    template: { service_key: 'AUSTRALIA_PR', name: 'Australia PR Visa', defaults: {} },
+  });
+  const agreementText = templates.AUSTRALIA_PR.pages(withWords(draft)).join('\n');
+
+  assert.match(agreementText, /VJC Overseas shall refund 50% of the processing fees paid by the applicant/);
+  assert.match(agreementText, /Inappropriate Filing: Rejection of the visa application due to improper, incorrect, or inappropriate filing of the application by VJC Overseas\./);
+  assert.match(agreementText, /The refund will be subject to verification that the rejection occurred due to an error or negligence in the application filing process by VJC Overseas\./);
+  assert.doesNotMatch(agreementText, /partial payment|three attempts|Australian assessing body/);
+  assert.match(agreementText, /100% non-refundable for the following reasons/);
+});
+
+test('Canada PR refund policy replaces the old points and ITA terms', () => {
+  const draft = fields.buildDraftFields({
+    customer: { name: 'Test Client' },
+    invoice: { total_amount: 1000 },
+    template: { service_key: 'CANADA_PR', name: 'Canada PR Visa', defaults: {} },
+  });
+  const agreementText = templates.CANADA_PR.pages(withWords(draft)).join('\n');
+
+  assert.match(agreementText, /VJC Overseas shall refund 50% of the processing fees paid by the applicant/);
+  assert.match(agreementText, /Inappropriate Filing: Rejection of the visa application due to improper, incorrect, or inappropriate filing of the application by VJC Overseas\./);
+  assert.match(agreementText, /The refund will be subject to verification that the rejection occurred due to an error or negligence in the application filing process by VJC Overseas\./);
+  assert.doesNotMatch(agreementText, /Points-based system|guarantee any client an ITA|CAP closes/);
+  assert.match(agreementText, /100% non-refundable for the following reasons/);
 });
 
 test('source agreement fields are escaped before being added to the PDF HTML', () => {
@@ -193,16 +252,18 @@ test('source page one follows the party and invoice table layouts', () => {
   assert.match(pages[0], /<b>Passport:<\/b><span>P1234567<\/span>/);
   assert.match(pages[0], /class="serviceDetailsTitle">Details of service<\/div>/);
   assert.match(pages[0], /class="serviceDetailsTable"/);
-  assert.match(pages[0], /<b>Service charges<\/b>/);
-  assert.match(pages[0], /<b>GST<\/b>/);
+  assert.match(pages[0], /<b>VJC Standard Service Fee<\/b><span>₹1,000\.00<\/span>/);
+  assert.match(pages[0], /<b>Visa \/ Third-Party Charges<\/b><span>—<\/span>/);
+  assert.match(pages[0], /<b>Net VJC Service Fee<\/b><span>₹1,000\.00<\/span>/);
+  assert.match(pages[0], /<b>Applicable GST<\/b>/);
   assert.match(pages[0], /<b>Total amount<\/b>/);
   assert.match(pages[0], /<b>Payments received<\/b>/);
-  assert.match(pages[0], /₹500 on 10\.12\.2026/);
+  assert.match(pages[0], /₹500\.00 on 10\.12\.2026/);
   assert.match(pages[0], /<b>Outstanding balance<\/b>/);
-  assert.match(pages[0], /20\.12\.2026/);
-  assert.match(pages[0], /Service charges, approved discounts, GST, payments received, outstanding balance and due dates are automatically fetched from the approved invoice\./);
-  assert.doesNotMatch(pages[0], /<b>Approved discount \(if any\)<\/b>/);
-  assert.ok(pages[0].indexOf('<b>GST</b>') < pages[0].indexOf('<b>Total amount</b>'));
+  assert.match(pages[0], /₹500\.00 due on 20\.12\.2026/);
+  assert.match(pages[0], /Service charges, approved discounts and codes, Visa \/ Third-Party Charges, GST, payments received, outstanding balance and due dates are automatically fetched from the approved invoice\./);
+  assert.doesNotMatch(pages[0], /<b>Approved Discount \(if any\)<\/b>/);
+  assert.ok(pages[0].indexOf('<b>Applicable GST</b>') < pages[0].indexOf('<b>Total amount</b>'));
   assert.doesNotMatch(pages[0], /<b>Due date<\/b>/);
   assert.match(pages[1], /class="sourceHeading"/);
   assert.doesNotMatch(pages[1], /class="sourceTitle"/);
@@ -213,16 +274,38 @@ test('source page one follows the party and invoice table layouts', () => {
       passport_number: 'P1234567', address: '1 Test Road',
     },
     invoice: {
-      invoice_number: 'INV-2026-0012', subtotal: 1000, discount: 100, tax_amount: 0,
-      grand_total: 900, paid_amount: 0, balance_amount: 900, due_date: '2026-12-20',
+      invoice_number: 'INV-2026-0012', subtotal: 1000, discount: 100, tax_amount: 180, tax_percent: 18,
+      grand_total: 1230, paid_amount: 0, balance_amount: 1230, due_date: '2026-12-20',
+      approved_discount_code: 'VJC-DIS-202612-0003',
+      visa_third_party_charges: 50,
     },
     template: { service_key: 'VISA_GENERAL', name: 'Visa Service Agreement', defaults: { country: 'Canada', visa_type: 'Visitor Visa' } },
     now: new Date('2026-12-12T09:00:00Z'),
   });
-  const discountedPage = templates.VISA_GENERAL.pages(withWords(discountedDraft))[0];
-  assert.match(discountedPage, /<b>Approved discount \(if any\)<\/b><span>₹100<\/span>/);
-  assert.ok(discountedPage.indexOf('<b>Service charges</b>') < discountedPage.indexOf('<b>Approved discount (if any)</b>'));
-  assert.ok(discountedPage.indexOf('<b>Approved discount (if any)</b>') < discountedPage.indexOf('<b>GST</b>'));
+  const discountedPage = templates.VISA_GENERAL.pages(withWords({
+    ...discountedDraft,
+    invoice_breakdown: {
+      standard_service_fee_paise: 110000,
+      approved_discount_paise: 10000,
+      net_service_fee_paise: 100000,
+      visa_third_party_charges_paise: 5000,
+      taxable_value_paise: 100000,
+      gst_amount_paise: 18000,
+      total_amount_paise: 123000,
+      payments_received_paise: 0,
+      outstanding_balance_paise: 123000,
+      gst_label: 'Applicable GST (18 %)',
+    },
+  }))[0];
+  assert.match(discountedPage, /<b>VJC Standard Service Fee<\/b><span>₹1,100\.00<\/span>/);
+  assert.match(discountedPage, /<b>Approved Discount \(VJC-DIS-202612-0003\)<\/b><span>− ₹100\.00<\/span>/);
+  assert.match(discountedPage, /<b>Visa \/ Third-Party Charges<\/b><span>₹50\.00<\/span>/);
+  assert.match(discountedPage, /<b>Net VJC Service Fee<\/b><span>₹1,000\.00<\/span>/);
+  assert.match(discountedPage, /<b>Taxable Value<\/b><span>₹1,000\.00<\/span>/);
+  assert.match(discountedPage, /<b>Applicable GST \(18 %\)<\/b><span>₹180\.00<\/span>/);
+  assert.ok(discountedPage.indexOf('<b>VJC Standard Service Fee</b>') < discountedPage.indexOf('<b>Approved Discount (VJC-DIS-202612-0003)</b>'));
+  assert.ok(discountedPage.indexOf('<b>Approved Discount (VJC-DIS-202612-0003)</b>') < discountedPage.indexOf('<b>Visa / Third-Party Charges</b>'));
+  assert.ok(discountedPage.indexOf('<b>Visa / Third-Party Charges</b>') < discountedPage.indexOf('<b>Net VJC Service Fee</b>'));
 });
 
 test('passport is always rendered and disabling it prevents agreement generation', () => {

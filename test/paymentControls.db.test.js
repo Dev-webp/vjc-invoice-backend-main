@@ -12,6 +12,13 @@ const controls = require('../src/repositories/paymentControls.repository');
 const { generateInvoiceNumber } = require('../src/models/invoice');
 
 const tag = `T${Date.now()}`;
+const acknowledgedReceipt = (data) => ({
+  payment_mode: 'UPI',
+  reference: 'UTR-TEST-1',
+  paid_date: '2026-12-31',
+  ...data,
+  refund_policy_acknowledged: true,
+});
 
 const makeInvoice = async (grandTotal, status = 'Approved') => {
   const r = await pool.query(
@@ -40,7 +47,7 @@ test('recorded money does not count until verified; verification moves the balan
   const inv = await makeInvoice(1000);
   const pay = await makePayment(inv);
 
-  const rec = await controls.recordReceipt({ paymentId: pay, data: { amount: 300, paid_date: '2026-12-07' } });
+  const rec = await controls.recordReceipt({ paymentId: pay, data: acknowledgedReceipt({ amount: 300, paid_date: '2026-12-07' }) });
   assert.equal(rec.entry.verification_status, 'Recorded');
   assert.equal((await balanceOf(inv)).balance_amount, '1000.00', 'unverified money must not change the balance');
 
@@ -58,7 +65,7 @@ test('recorded money does not count until verified; verification moves the balan
 test('verifying the same entry twice is harmless', { skip }, async () => {
   const inv = await makeInvoice(500);
   const pay = await makePayment(inv);
-  const rec = await controls.recordReceipt({ paymentId: pay, data: { amount: 100 } });
+  const rec = await controls.recordReceipt({ paymentId: pay, data: acknowledgedReceipt({ amount: 100 }) });
   await controls.verifyReceipt({ entryId: rec.entry.id });
   const again = await controls.verifyReceipt({ entryId: rec.entry.id });
   assert.equal(again.alreadyVerified, true);
@@ -68,7 +75,7 @@ test('verifying the same entry twice is harmless', { skip }, async () => {
 test('a verified payment cannot take the invoice past its balance', { skip }, async () => {
   const inv = await makeInvoice(200);
   const pay = await makePayment(inv);
-  const rec = await controls.recordReceipt({ paymentId: pay, data: { amount: 250 } });
+  const rec = await controls.recordReceipt({ paymentId: pay, data: acknowledgedReceipt({ amount: 250 }) });
   await assert.rejects(controls.verifyReceipt({ entryId: rec.entry.id }), /exceeds the outstanding/);
   assert.equal(Number((await balanceOf(inv)).paid_amount), 0);
 });
@@ -76,8 +83,8 @@ test('a verified payment cannot take the invoice past its balance', { skip }, as
 test('same idempotency key records once', { skip }, async () => {
   const inv = await makeInvoice(900);
   const pay = await makePayment(inv);
-  const a = await controls.recordReceipt({ paymentId: pay, data: { amount: 50 }, idempotencyKey: 'K-1' });
-  const b = await controls.recordReceipt({ paymentId: pay, data: { amount: 50 }, idempotencyKey: 'K-1' });
+  const a = await controls.recordReceipt({ paymentId: pay, data: acknowledgedReceipt({ amount: 50 }), idempotencyKey: 'K-1' });
+  const b = await controls.recordReceipt({ paymentId: pay, data: acknowledgedReceipt({ amount: 50 }), idempotencyKey: 'K-1' });
   assert.equal(a.entry.id, b.entry.id);
   assert.equal(b.duplicate, true);
 });
@@ -85,8 +92,8 @@ test('same idempotency key records once', { skip }, async () => {
 test('two concurrent verifications cannot both use the same outstanding balance', { skip }, async () => {
   const inv = await makeInvoice(700);
   const pay = await makePayment(inv);
-  const e1 = await controls.recordReceipt({ paymentId: pay, data: { amount: 400 } });
-  const e2 = await controls.recordReceipt({ paymentId: pay, data: { amount: 400 } });
+  const e1 = await controls.recordReceipt({ paymentId: pay, data: acknowledgedReceipt({ amount: 400 }) });
+  const e2 = await controls.recordReceipt({ paymentId: pay, data: acknowledgedReceipt({ amount: 400 }) });
   const results = await Promise.allSettled([
     controls.verifyReceipt({ entryId: e1.entry.id }),
     controls.verifyReceipt({ entryId: e2.entry.id }),
@@ -129,10 +136,17 @@ test('issued invoice cannot be edited in its financial fields or deleted', { ski
 test('verified payment entries cannot be changed or removed directly', { skip }, async () => {
   const inv = await makeInvoice(100);
   const pay = await makePayment(inv);
-  const rec = await controls.recordReceipt({ paymentId: pay, data: { amount: 10 } });
+  const rec = await controls.recordReceipt({ paymentId: pay, data: acknowledgedReceipt({ amount: 10 }) });
   await controls.verifyReceipt({ entryId: rec.entry.id });
   await assert.rejects(pool.query('UPDATE payment_entries SET amount = 1 WHERE id = $1', [rec.entry.id]), /cannot be changed/);
   await assert.rejects(pool.query('DELETE FROM payment_entries WHERE id = $1', [rec.entry.id]), /cannot be changed/);
+});
+
+test('recording a receipt requires recorded refund-policy acceptance', async () => {
+  await assert.rejects(
+    controls.recordReceipt({ paymentId: 0, data: { amount: 10 } }),
+    /received and accepted the refund policy/
+  );
 });
 
 test('invoice numbers stay unique under parallel requests', { skip }, async () => {

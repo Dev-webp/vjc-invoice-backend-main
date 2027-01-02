@@ -15,8 +15,17 @@ const validateReceipt = (input = {}) => {
   } else if (toPaise(amount) <= 0) {
     errors.push('Amount must be more than zero');
   }
-  if (input.paid_date && !/^\d{4}-\d{2}-\d{2}$/.test(String(input.paid_date))) {
+  if (!String(input.payment_mode || '').trim()) {
+    errors.push('Payment mode is required');
+  }
+  if (!input.paid_date) {
+    errors.push('Payment date is required');
+  } else if (!/^\d{4}-\d{2}-\d{2}$/.test(String(input.paid_date))) {
     errors.push('Payment date must be YYYY-MM-DD');
+  }
+  if (!['Cash', 'Manual'].includes(input.payment_mode)
+    && !String(input.reference || '').trim()) {
+    errors.push('Transaction reference is required for this payment mode');
   }
   return errors;
 };

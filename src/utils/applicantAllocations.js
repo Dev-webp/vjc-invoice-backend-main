@@ -10,6 +10,7 @@ const asArray = (value) => {
 };
 
 const text = (value) => String(value ?? '').trim();
+const { invoiceAmounts } = require('./invoiceTax');
 const emailIsValid = (value) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(text(value));
 const amountPaise = (value) => {
   const amount = Number(value);
@@ -162,17 +163,33 @@ const buildInvoiceAllocation = (invoice, { customerName, customerEmail } = {}) =
   }
 
   const total = Math.round(Number(invoice.grand_total ?? invoice.total_amount ?? 0));
+  const amounts = invoiceAmounts(invoice);
   const verifiedPaid = Number(invoice.verified_paid_amount);
   const paid = Math.round(Number.isFinite(verifiedPaid) && verifiedPaid > 0
     ? verifiedPaid
     : Number(invoice.paid_amount || 0));
   const outstanding = Math.max(Math.round(Number(invoice.balance_amount ?? (total - paid))), 0);
   const split = (value) => splitWholeAmount(value, entries);
+  const splitPaise = (value) => splitWholeAmount(value, entries);
   const discounts = split(invoice.discount || 0);
   const gst = split(invoice.tax_amount || 0);
+  const thirdPartyCharges = split(amounts.passThroughPaise / 100);
   const totals = split(total);
   const payments = split(paid);
   const balances = split(outstanding);
+  const exactPaidPaise = verifiedPaid > 0 ? amountPaise(verifiedPaid) : amounts.paidPaise;
+  const exactOutstandingPaise = invoice.balance_amount !== undefined && invoice.balance_amount !== null
+    ? amountPaise(invoice.balance_amount)
+    : Math.max(amounts.grandTotalPaise - exactPaidPaise, 0);
+  const standardServiceFeePaise = splitPaise(amounts.standardServiceFeePaise);
+  const approvedDiscountPaise = splitPaise(amounts.discountPaise);
+  const netServiceFeePaise = splitPaise(amounts.netServiceFeePaise);
+  const visaThirdPartyChargesPaise = splitPaise(amounts.passThroughPaise);
+  const taxableValuePaise = splitPaise(amounts.taxableValuePaise);
+  const gstAmountPaise = splitPaise(amounts.taxPaise);
+  const totalAmountPaise = splitPaise(amounts.grandTotalPaise);
+  const paymentsReceivedPaise = splitPaise(exactPaidPaise);
+  const outstandingBalancePaise = splitPaise(exactOutstandingPaise);
 
   const allocations = entries.map((entry, index) => ({
     applicant_index: entry.applicantIndex,
@@ -181,7 +198,17 @@ const buildInvoiceAllocation = (invoice, { customerName, customerEmail } = {}) =
     service_line: entry.item,
     service_charges: serviceCharges.get(`${entry.applicantIndex}:${entry.item.line_key}`),
     approved_discount: discounts[index],
+    visa_third_party_charges: thirdPartyCharges[index],
     gst_amount: gst[index],
+    standard_service_fee_paise: standardServiceFeePaise[index],
+    approved_discount_paise: approvedDiscountPaise[index],
+    net_service_fee_paise: netServiceFeePaise[index],
+    visa_third_party_charges_paise: visaThirdPartyChargesPaise[index],
+    taxable_value_paise: taxableValuePaise[index],
+    gst_amount_paise: gstAmountPaise[index],
+    total_amount_paise: totalAmountPaise[index],
+    payments_received_paise: paymentsReceivedPaise[index],
+    outstanding_balance_paise: outstandingBalancePaise[index],
     total_amount: totals[index],
     payments_received: payments[index],
     outstanding_balance: balances[index],

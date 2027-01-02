@@ -13,6 +13,7 @@ const { createPaymentTable } = require('./models/payment.model');
 const { createRecurringInvoiceTable } = require('./models/recurringInvoice.model');
 const { createExpenseTable } = require('./models/expense.model');
 const { ensureAgreementSignColumns } = require('./models/agreementSign.model');
+const { ensureAgreementTemplateContent } = require('./models/agreementTemplate.model');
 const { ensureTables } = require('./models/department.model');
 const app = express();
 
@@ -37,6 +38,7 @@ Promise.all([
   createRecurringInvoiceTable(),
   createExpenseTable(),
   ensureAgreementSignColumns(), // NEW
+  ensureAgreementTemplateContent(),
   ensureTables(), // NEW - ensures department tables and is_online column
 ])
   .then(() => console.log('✅ All tables ready'))

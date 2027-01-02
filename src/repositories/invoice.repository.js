@@ -54,6 +54,7 @@ const {
       invoice_date,
       payment_mode,
       reference_no,
+      paid_date,
       subtotal,
       tax_percent,
         tax_type,      
@@ -73,7 +74,10 @@ const {
       is_discount_only,
       lead_id,
       price_snapshot,
-      discount_request_id
+      discount_request_id,
+      refund_policy_acknowledged,
+      refund_policy_acknowledged_at,
+      refund_policy_acknowledged_by,
     } = data;
     console.log("INSERT DEBUG:", {
   invoice_number,
@@ -84,7 +88,7 @@ const {
 
     const values = [
       invoice_number, customer_id, customer_name, customer_email,
-      JSON.stringify(items), invoice_type, currency, invoice_date, payment_mode, reference_no,
+      JSON.stringify(items), invoice_type, currency, invoice_date, payment_mode, reference_no, paid_date || null,
       subtotal, tax_percent, tax_type, tax_amount, total_amount, discount,
       grand_total, paid_amount, balance_amount,
       due_date, service_type, state_by, notes, chairman_token,
@@ -96,44 +100,66 @@ const {
       lead_id || null,
       price_snapshot ? JSON.stringify(price_snapshot) : null,
       discount_request_id || null,
+      refund_policy_acknowledged || false,
+      refund_policy_acknowledged_at || null,
+      refund_policy_acknowledged_by || null,
     ];
     const insertSql = `INSERT INTO invoices
   (invoice_number, customer_id, customer_name, customer_email,
-   items, invoice_type, currency, invoice_date, payment_mode, reference_no,
+   items, invoice_type, currency, invoice_date, payment_mode, reference_no, paid_date,
 subtotal, tax_percent, tax_type, tax_amount, total_amount, discount,
    grand_total, paid_amount, balance_amount,
-     due_date, service_type, state_by, notes, chairman_token, status, created_by, screenshot_base64,  original_invoice_id, pax, is_discount_only, lead_id, price_snapshot, discount_request_id)
+     due_date, service_type, state_by, notes, chairman_token, status, created_by, screenshot_base64, original_invoice_id, pax, is_discount_only, lead_id, price_snapshot, discount_request_id, refund_policy_acknowledged, refund_policy_acknowledged_at, refund_policy_acknowledged_by)
       VALUES (
-$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,
-$11,$12,$13,$14,$15,$16,$17,$18,
-$19,$20,$21,$22,$23,$24,'Pending',$25,$26,$27,$28,$29,$30,$31,$32
+$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,
+$12,$13,$14,$15,$16,$17,$18,$19,$20,
+$21,$22,$23,$24,$25,'Pending',$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36
 )
        RETURNING *`;
-
-    if (!discount_request_id) {
-      const result = await pool.query(insertSql, values);
-      return result.rows[0];
-    }
 
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      const claimed = await client.query(
- `UPDATE discount_requests
-  SET used_at = NOW()
-  WHERE id = $1 AND status = 'Approved'
-    AND expires_at > NOW() AND used_at IS NULL
-  RETURNING id`,
- [discount_request_id]
-      );
-      if (!claimed.rows[0]) {
- throw new Error('Discount approval is expired or has already been used');
+      if (discount_request_id) {
+        const claimed = await client.query(
+          `UPDATE discount_requests
+           SET used_at = NOW()
+           WHERE id = $1 AND status = 'Approved'
+             AND expires_at > NOW() AND used_at IS NULL
+           RETURNING id`,
+          [discount_request_id]
+        );
+        if (!claimed.rows[0]) {
+          throw new Error('Discount approval is expired or has already been used');
+        }
       }
       const result = await client.query(insertSql, values);
-      await client.query(
- 'UPDATE discount_requests SET used_invoice_id = $2 WHERE id = $1',
- [discount_request_id, result.rows[0].id]
-      );
+      if (Number(paid_amount || 0) > 0) {
+        await client.query(
+          `INSERT INTO payment_entries
+             (invoice_id, amount, payment_mode, reference, paid_date, note,
+              verification_status, recorded_by, verified_by, verified_at,
+              refund_policy_acknowledged, refund_policy_acknowledged_at,
+              refund_policy_acknowledged_by)
+           VALUES ($1,$2,$3,$4,$5,'Initial payment recorded with invoice creation',
+                   'Verified',$6,$6,NOW(),TRUE,$7,$6)`,
+          [
+            result.rows[0].id,
+            paid_amount,
+            payment_mode || null,
+            reference_no || null,
+            paid_date,
+            data.created_by || null,
+            refund_policy_acknowledged_at || new Date(),
+          ]
+        );
+      }
+      if (discount_request_id) {
+        await client.query(
+          'UPDATE discount_requests SET used_invoice_id = $2 WHERE id = $1',
+          [discount_request_id, result.rows[0].id]
+        );
+      }
       await client.query('COMMIT');
       return result.rows[0];
     } catch (err) {

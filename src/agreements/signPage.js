@@ -5,7 +5,11 @@
 const esc = (v) => String(v === undefined || v === null ? '' : v)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-const page = ({ token, agreementNo, serviceName, clientName, status, hasScan, zones }) => `<!doctype html>
+const page = ({
+  token, agreementNo, serviceName, clientName, status, hasScan, zones,
+  maskedEmail = 'your registered email',
+  consentText = 'I have reviewed this agreement and consent to sign it electronically.',
+}) => `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sign Agreement ${esc(agreementNo)}</title>
@@ -38,7 +42,7 @@ const page = ({ token, agreementNo, serviceName, clientName, status, hasScan, zo
   .done{text-align:center;padding:34px 20px}
   .done h2{color:#246743}
   .wait{text-align:center;padding:48px 20px;color:#586b79}
-  .dl{display:inline-block;margin-top:12px;padding:10px 17px;border:1px solid #197b8e;border-radius:8px;color:#176d7d;text-decoration:none;font-weight:700;font-size:13px}
+  .dl{display:inline-block;margin-top:12px;padding:10px 17px;border:1px solid #197b8e;border-radius:8px;background:#fff;color:#176d7d;text-decoration:none;font:700 13px Arial,Helvetica,sans-serif;cursor:pointer}
   .dl:hover{background:#176d7d;color:#fff}
   @media(max-width:640px){.wrap{padding:14px}.card{padding:16px;border-radius:11px}h1{font-size:19px}.secure{font-size:11px}#doc{padding:6px}}
 </style></head><body>
@@ -47,37 +51,66 @@ const page = ({ token, agreementNo, serviceName, clientName, status, hasScan, zo
   <div class="card signHeader">
     <h1>Service Agreement</h1>
     <div class="sub">${esc(serviceName)} · Client: ${esc(clientName)} · <span class="badge">${esc(status)}</span></div>
-    ${status === 'Generated' && hasScan ? `<a class="dl" href="${token}/scan" download>Download agreement</a>` : ''}
+    ${status === 'Generated' && hasScan ? `<button class="dl" type="button" onclick="downloadAgreement()">Download agreement</button>` : ''}
   </div>
 
   ${status === 'Signed' ? `
-  <div class="card done"><h2>Thank you — agreement signed</h2><p>This agreement has already been signed and is locked.</p><a class="dl" href="${token}/signed-file" download>Download signed agreement</a></div>` : `
+  <div class="card done">
+    <h2>Agreement signed and locked</h2>
+    <p>A signed PDF copy has been emailed to the registered customer.</p>
+    <a class="dl" href="${token}/signed-file" download>Download signed agreement</a>
+  </div>` : `
   ${!hasScan ? `
   <div class="card wait"><h2>Being prepared</h2><p>The agreement scan is being uploaded. Please try this link again later.</p></div>` : `
+  <div class="card" id="verifyCard">
+    <h2>Email verification required</h2>
+    <p class="sub">A one-time code will be sent to ${esc(maskedEmail)}. You must verify this email before viewing or signing the agreement.</p>
+    <button class="go" id="sendOtpBtn" type="button" onclick="requestOtp()">Send verification code</button>
+    <div id="otpEntry" style="display:none;margin-top:14px">
+      <label for="otpCode" style="font-size:14px;font-weight:600">Six-digit verification code</label>
+      <input type="text" id="otpCode" inputmode="numeric" autocomplete="one-time-code" maxlength="12" placeholder="Enter code" oninput="handleOtpInput(this)">
+      <button class="go" id="verifyOtpBtn" type="button" onclick="verifyOtp()">Verify email</button>
+    </div>
+    <div id="otpMsg" role="status" aria-live="polite"></div>
+    <div class="small">The code expires after 10 minutes. VJC staff will never ask you to share it.</div>
+  </div>
+
+  <div id="signingContent" style="display:none">
   <div class="card"><div id="doc"><p class="small">Loading agreement…</p></div></div>
 
   <div class="card" id="formCard">
-    <label style="font-size:14px;font-weight:600">Your full name (as signed)</label>
+    <label for="signerName" style="font-size:14px;font-weight:600">Your full name (as signed)</label>
     <input type="text" id="signerName" maxlength="120" placeholder="Full name">
-    <div style="margin-top:12px">
+    <div role="group" aria-labelledby="signatureLabel" style="margin-top:12px">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-        <label style="font-size:14px;font-weight:600">Signature — draw below or type your name</label>
+        <span id="signatureLabel" style="font-size:14px;font-weight:600">Signature — draw below or type your name</span>
         <button type="button" onclick="clearCanvas()" style="border:1px solid #ccc;background:#fff;border-radius:6px;padding:4px 10px;cursor:pointer">Clear</button>
       </div>
-      <div class="sigwrap"><canvas id="sig"></canvas></div>
-      <input type="text" id="typeName" maxlength="80" placeholder="Or type name here to render signature" oninput="renderTyped()">
+      <div class="sigwrap"><canvas id="sig" role="img" aria-label="Signature drawing area; typing your name below is also available"></canvas></div>
+      <label for="typeName" style="font-size:14px;font-weight:600">Or type your name to render the signature</label>
+      <input type="text" id="typeName" maxlength="80" placeholder="Type name here" oninput="renderTyped()">
     </div>
     <p class="small" style="text-align:left">Your signature will be placed in the signature area at the bottom of every page.</p>
+    <label style="display:flex;align-items:flex-start;gap:8px;margin-top:12px;font-size:13px;line-height:1.45">
+      <input type="checkbox" id="consent" style="margin-top:2px;flex:0 0 auto">
+      <span>${esc(consentText)}</span>
+    </label>
     <button class="go" id="btnSign" onclick="submitSign()">Submit signature</button>
     <div id="msg"></div>
+    <div style="margin-top:18px;padding-top:16px;border-top:1px solid #e5eaee">
+      <label for="signedFile" style="font-size:14px;font-weight:600">Already signed a paper copy?</label>
+      <input type="file" id="signedFile" accept="application/pdf" style="display:block;margin-top:10px">
+      <button class="go" id="btnUpload" type="button" onclick="submitUpload()">Upload signed PDF</button>
+    </div>
     <div class="small">This link is unique to this agreement. Once signed, the agreement cannot be changed.</div>
   </div>
 
   <div class="card done" id="doneCard" style="display:none">
     <h2>Thank you — agreement signed</h2>
-    <p id="doneText"></p>
-    <a class="dl" href="${token}/signed-file" download>Download signed agreement</a>
+    <p id="doneText">The signed PDF copy has been emailed to the registered customer.</p>
+    <button class="dl" type="button" onclick="downloadSignedAgreement()">Download signed agreement</button>
   </div>`}
+  </div>
   `}
 </div>
 <script>
@@ -88,7 +121,9 @@ const BASE = location.pathname.replace(/\\/$/, '');
 // where the document reserves space for a signature. kind 'client' is stamped on signing;
 // kind 'consultant' already holds the consultant's uploaded signature in the PDF.
 const ZONES = ${JSON.stringify(Array.isArray(zones) ? zones : [])};
+const CONSENT_TEXT = ${JSON.stringify(consentText)};
 const pageCanvases = [];
+let OTP_SESSION = '';
 
 // ---------- signature pad ----------
 const cv = document.getElementById('sig');
@@ -118,11 +153,97 @@ function renderTyped(){
 }
 
 // ---------- load the scan ----------
+function otpMsg(text, success){
+  const node = document.getElementById('otpMsg');
+  node.style.display = 'block';
+  node.style.color = success ? '#1b6e35' : '#c62828';
+  node.textContent = text;
+}
+function handleOtpInput(input){
+  input.value = input.value.replace(/\\D/g, '').slice(0, 6);
+  const node = document.getElementById('otpMsg');
+  if (node.textContent.startsWith('Enter ')) {
+    node.style.display = 'none';
+    node.textContent = '';
+  }
+}
+async function requestOtp(){
+  const btn = document.getElementById('sendOtpBtn');
+  btn.disabled = true;
+  try {
+    const r = await fetch(BASE + '/otp/request', { method: 'POST' });
+    const d = await r.json();
+    if (!r.ok || !d.success) {
+      const error = new Error(d.message || 'Could not send the verification code');
+      error.status = r.status;
+      throw error;
+    }
+    document.getElementById('otpEntry').style.display = 'block';
+    otpMsg('A verification code was sent to ' + d.email + '.', true);
+    document.getElementById('otpCode').focus();
+  } catch(e) {
+    if (e.status === 429) {
+      document.getElementById('otpEntry').style.display = 'block';
+      document.getElementById('otpCode').focus();
+      otpMsg(e.message + '. If you received a code recently, enter the latest one below.', false);
+    } else {
+      otpMsg(e.message, false);
+    }
+    btn.disabled = false;
+  }
+}
+async function verifyOtp(){
+  const btn = document.getElementById('verifyOtpBtn');
+  const otp = document.getElementById('otpCode').value.trim();
+  if (!/^[0-9]{6}$/.test(otp)) return otpMsg('Enter exactly six digits using numbers only.', false);
+  btn.disabled = true;
+  otpMsg('Checking verification code...', true);
+  try {
+    const r = await fetch(BASE + '/otp/verify', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ otp })
+    });
+    const d = await r.json();
+    if (!r.ok || !d.success) throw new Error(d.message || 'Email verification failed');
+    OTP_SESSION = d.session_token;
+    document.getElementById('verifyCard').style.display = 'none';
+    document.getElementById('signingContent').style.display = 'block';
+    await loadScan();
+  } catch(e) {
+    otpMsg(e.message, false);
+    btn.disabled = false;
+  }
+}
+async function downloadAgreement(){
+  try {
+    const r = await fetch(BASE + '/scan', { headers: {Authorization: 'Bearer ' + OTP_SESSION} });
+    if (!r.ok) throw new Error('Could not download the agreement');
+    const blob = await r.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const ext = blob.type === 'application/pdf' ? '.pdf' : blob.type === 'image/png' ? '.png' : '.jpg';
+    link.href = url; link.download = ${JSON.stringify(`${agreementNo}`)} + ext;
+    document.body.appendChild(link); link.click(); link.remove();
+    URL.revokeObjectURL(url);
+  } catch(e) { otpMsg(e.message, false); }
+}
+async function downloadSignedAgreement(){
+  try {
+    const r = await fetch(BASE + '/signed-file', { headers: {Authorization: 'Bearer ' + OTP_SESSION} });
+    if (!r.ok) throw new Error('Could not download the signed agreement');
+    const blob = await r.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url; link.download = ${JSON.stringify(`${agreementNo}-signed.pdf`)};
+    document.body.appendChild(link); link.click(); link.remove();
+    URL.revokeObjectURL(url);
+  } catch(e) { otpMsg(e.message, false); }
+}
 async function loadScan(){
   const doc = document.getElementById('doc');
   if (!doc) return;
   try {
-    const r = await fetch(BASE + '/scan');
+    const r = await fetch(BASE + '/scan', { headers: {Authorization: 'Bearer ' + OTP_SESSION} });
     if (!r.ok) throw new Error('Could not load the agreement');
     const blob = await r.blob();
     if (blob.type === 'application/pdf') await renderPdf(blob, doc);
@@ -204,6 +325,7 @@ function stampZone(pc, z){
 async function submitSign(){
   const name = document.getElementById('signerName').value.trim();
   if (name.length < 2) return msg('Enter your full name', false);
+  if (!document.getElementById('consent').checked) return msg('Confirm your consent before signing', false);
   if (!hasInk) return msg('Please draw or type your signature first', false);
   if (!pageCanvases.length) return msg('The agreement is still loading, try again', false);
   const btn = document.getElementById('btnSign'); btn.disabled = true;
@@ -227,20 +349,45 @@ async function submitSign(){
     }
     const signedPdf = pdf.output('datauristring');
     const r = await fetch(BASE + '/sign', { method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ signed_pdf: signedPdf, signer_name: name, signature: cv.toDataURL('image/png') }) });
+      body: JSON.stringify({
+        signed_pdf: signedPdf, signer_name: name, signature: cv.toDataURL('image/png'),
+        otp_session: OTP_SESSION, consent: true, consent_text: CONSENT_TEXT
+      }) });
     const d = await r.json();
     if (!r.ok || !d.success) throw new Error(d.message || 'Could not save signature');
-    document.querySelectorAll('#doc [data-sigguide], #doc .sigguide').forEach((n) => n.remove());
-    const docCard = document.getElementById('doc')?.closest('.card');
-    if (docCard) docCard.style.display = 'none';
-    document.getElementById('formCard').style.display='none';
-    document.getElementById('doneCard').style.display='block';
-    document.getElementById('doneText').textContent = 'Signed as ' + name + '. This agreement is now locked.';
+    completeSigning(name);
   } catch(e){ msg(e.message, false); btn.disabled = false; }
+}
+async function submitUpload(){
+  const name = document.getElementById('signerName').value.trim();
+  const file = document.getElementById('signedFile').files[0];
+  if (name.length < 2) return msg('Enter your full name', false);
+  if (!file) return msg('Choose the signed PDF first', false);
+  if (!document.getElementById('consent').checked) return msg('Confirm your consent before signing', false);
+  const btn = document.getElementById('btnUpload'); btn.disabled = true;
+  try {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('signer_name', name);
+    form.append('otp_session', OTP_SESSION);
+    form.append('consent', 'true');
+    form.append('consent_text', CONSENT_TEXT);
+    const r = await fetch(BASE + '/upload', { method: 'POST', body: form });
+    const d = await r.json();
+    if (!r.ok || !d.success) throw new Error(d.message || 'Could not upload the signed agreement');
+    completeSigning(name);
+  } catch(e){ msg(e.message, false); btn.disabled = false; }
+}
+function completeSigning(name){
+  document.querySelectorAll('#doc [data-sigguide], #doc .sigguide').forEach((n) => n.remove());
+  const docCard = document.getElementById('doc')?.closest('.card');
+  if (docCard) docCard.style.display = 'none';
+  document.getElementById('formCard').style.display='none';
+  document.getElementById('doneCard').style.display='block';
+  document.getElementById('doneText').textContent = 'Signed as ' + name + '. The signed PDF copy has been emailed to the registered customer, and this agreement is now locked.';
 }
 function msg(t, ok){ const m = document.getElementById('msg'); if(!m) return; m.style.display='block'; m.style.color = ok ? '#1b6e35' : '#c62828'; m.textContent = t; }
 
-loadScan();
 </script></body></html>`;
 
 // Shown when the consultant has not uploaded the bond-paper scan yet.

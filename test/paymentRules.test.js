@@ -39,10 +39,17 @@ test('credit note cannot exceed the balance still due', () => {
 });
 
 test('receipt validation', () => {
-  assert.equal(r.validateReceipt({ amount: 0 }).length, 1);
-  assert.equal(r.validateReceipt({ amount: 'abc' }).length, 1);
-  assert.equal(r.validateReceipt({ amount: 10, paid_date: '07/12/2026' }).length, 1);
-  assert.deepEqual(r.validateReceipt({ amount: 10, paid_date: '2026-12-07' }), []);
+  assert.ok(r.validateReceipt({ amount: 0 }).includes('Amount must be more than zero'));
+  assert.ok(r.validateReceipt({ amount: 'abc' }).includes('Amount must be a number'));
+  assert.ok(r.validateReceipt({
+    amount: 10, payment_mode: 'UPI', reference: 'UTR-1', paid_date: '07/12/2026',
+  }).includes('Payment date must be YYYY-MM-DD'));
+  assert.deepEqual(r.validateReceipt({
+    amount: 10, payment_mode: 'UPI', reference: 'UTR-1', paid_date: '2026-12-07',
+  }), []);
+  assert.ok(r.validateReceipt({
+    amount: 10, payment_mode: 'UPI', paid_date: '2026-12-07',
+  }).includes('Transaction reference is required for this payment mode'));
 });
 
 test('adjustment validation requires type, amount and reason', () => {

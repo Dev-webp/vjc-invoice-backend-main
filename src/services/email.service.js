@@ -1,6 +1,132 @@
 const transporter = require('../config/email');
 const pool = require('../config/db');
-const { taxBreakdown, visibleLines } = require('../utils/invoiceTax');
+const buildClientInvoiceHtml = require('./invoiceTemplate');
+const { parseSnapshot, taxBreakdown, invoiceAmounts } = require('../utils/invoiceTax');
+
+const numberToWords = (value) => {
+  const small = [
+    '', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten',
+    'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen',
+    'Eighteen', 'Nineteen',
+  ];
+  const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+  const words = (number) => {
+    if (number < 20) return small[number] || 'Zero';
+    if (number < 100) return tens[Math.floor(number / 10)] + (number % 10 ? ` ${small[number % 10]}` : '');
+    if (number < 1000) return `${small[Math.floor(number / 100)]} Hundred${number % 100 ? ` ${words(number % 100)}` : ''}`;
+    if (number < 100000) return `${words(Math.floor(number / 1000))} Thousand${number % 1000 ? ` ${words(number % 1000)}` : ''}`;
+    if (number < 10000000) return `${words(Math.floor(number / 100000))} Lakh${number % 100000 ? ` ${words(number % 100000)}` : ''}`;
+    return `${words(Math.floor(number / 10000000))} Crore${number % 10000000 ? ` ${words(number % 10000000)}` : ''}`;
+  };
+  const paise = Math.round(Math.abs(Number(value) || 0) * 100);
+  const rupees = Math.floor(paise / 100);
+  const fraction = paise % 100;
+  return `${words(rupees)} Rupees and ${words(fraction)} Paise Only`;
+};
+
+const formatAmount = (paise) => `INR ${(Number(paise || 0) / 100).toLocaleString('en-IN', {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+})}`;
+
+const formatInvoiceDate = (value) => {
+  if (!value) return '—';
+  const text = String(value);
+  const date = new Date(/^\d{4}-\d{2}-\d{2}$/.test(text) ? `${text}T00:00:00` : text);
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleDateString('en-GB').replace(/\//g, '-');
+};
+
+const escapeEmailHtml = (value) => String(value ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;');
+
+const renderInvoicePayments = (invoice, amounts) => {
+  let payments = Array.isArray(invoice.payment_entries) ? invoice.payment_entries : [];
+  if (!payments.length && amounts.paidPaise > 0) {
+    payments = [{
+      amount: amounts.paidPaise / 100,
+      payment_mode: invoice.payment_mode,
+      reference: invoice.reference_no,
+      paid_date: invoice.paid_date || invoice.invoice_date,
+      refund_policy_acknowledged: invoice.refund_policy_acknowledged,
+      refund_policy_acknowledged_at: invoice.refund_policy_acknowledged_at,
+    }];
+  }
+  if (!payments.length) return '';
+
+  const accepted = payments.some((payment) => payment.refund_policy_acknowledged === true);
+  const acceptedAt = payments.find((payment) => payment.refund_policy_acknowledged === true)
+    ?.refund_policy_acknowledged_at;
+  return `
+    <div style="margin-top:12px;">
+      <div style="font-size:12px;font-weight:700;color:#222;margin-bottom:4px;">Payments Received</div>
+      <table style="width:100%;border-collapse:collapse;font-size:11px;color:#333;">
+        <tr style="background:#edf3f8;font-weight:700;">
+          <td style="padding:4px 6px;">Payment Date</td>
+          <td style="padding:4px 6px;">Payment Mode</td>
+          <td style="padding:4px 6px;">Transaction Reference</td>
+          <td style="padding:4px 6px;text-align:right;">Amount</td>
+        </tr>
+        ${payments.map((payment) => `
+          <tr>
+            <td style="padding:4px 6px;">${formatInvoiceDate(payment.paid_date)}</td>
+            <td style="padding:4px 6px;">${payment.payment_mode || '—'}</td>
+            <td style="padding:4px 6px;">${payment.reference || '—'}</td>
+            <td style="padding:4px 6px;text-align:right;">INR ${Number(payment.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+          </tr>`).join('')}
+      </table>
+      ${accepted ? `<div style="font-size:10px;color:#555;margin-top:4px;">Refund policy acceptance confirmed by staff before payment${acceptedAt ? ` on ${formatInvoiceDate(acceptedAt)}` : ''}.</div>` : ''}
+    </div>`;
+};
+
+const renderInvoiceTotals = (invoice, tax) => {
+  const amounts = invoiceAmounts(invoice);
+  const snapshot = parseSnapshot(invoice.price_snapshot);
+  const inclusive = invoice.invoice_type === 'Including Tax'
+    || snapshot?.price_mode === 'inclusive';
+  const taxAmountTotal = tax.isIGST ? tax.igst : tax.cgst + tax.sgst;
+  const discountLabel = invoice.discount_request_id || snapshot?.discount_request_id
+    ? 'Approved Discount'
+    : 'Discount';
+  return `
+    <div style="padding:12px 20px 0;">
+      <table style="width:100%;border-collapse:collapse;font-size:11.5px;">
+        <tr><td style="padding:3px 0;">Standard Service Fee</td><td style="padding:3px 0;text-align:right;">${formatAmount(amounts.standardServiceFeePaise)}</td></tr>
+        ${amounts.discountPaise > 0 ? `<tr><td style="padding:3px 0;color:#b42318;">${discountLabel}</td><td style="padding:3px 0;text-align:right;color:#b42318;">− ${formatAmount(amounts.discountPaise)}</td></tr>` : ''}
+        <tr><td style="padding:3px 0;font-weight:700;">Net Service Fee${inclusive ? ' (incl. GST)' : ''}</td><td style="padding:3px 0;text-align:right;font-weight:700;">${formatAmount(amounts.netServiceFeePaise)}</td></tr>
+        ${amounts.passThroughPaise > 0 ? `<tr><td style="padding:3px 0;">Additional Service Charges (non-taxable)</td><td style="padding:3px 0;text-align:right;">${formatAmount(amounts.passThroughPaise)}</td></tr>` : ''}
+        <tr><td style="padding:3px 0;">Taxable Value</td><td style="padding:3px 0;text-align:right;">${formatAmount(amounts.taxableValuePaise)}</td></tr>
+        ${tax.isIGST
+          ? `<tr><td style="padding:3px 0;">IGST (${tax.rate}%)</td><td style="padding:3px 0;text-align:right;">INR ${taxAmountTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td></tr>`
+          : `<tr><td style="padding:3px 0;">CGST (${tax.halfRate}%)</td><td style="padding:3px 0;text-align:right;">INR ${tax.cgst.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td></tr>
+             <tr><td style="padding:3px 0;">SGST (${tax.halfRate}%)</td><td style="padding:3px 0;text-align:right;">INR ${tax.sgst.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td></tr>`}
+        <tr style="font-weight:800;border-top:1px solid #ddd;"><td style="padding:5px 0;">Grand Total</td><td style="padding:5px 0;text-align:right;">${formatAmount(amounts.grandTotalPaise)}</td></tr>
+        ${amounts.paidPaise > 0 ? `<tr style="color:#167344;"><td style="padding:3px 0;">Payments Received</td><td style="padding:3px 0;text-align:right;">${formatAmount(amounts.paidPaise)}</td></tr>` : ''}
+        <tr style="font-weight:700;color:${amounts.balancePaise === 0 ? '#167344' : '#b42318'};">
+          <td style="padding:3px 0;">Outstanding Balance</td>
+          <td style="padding:3px 0;text-align:right;">${amounts.balancePaise === 0 ? 'Fully Paid' : formatAmount(amounts.balancePaise)}</td>
+        </tr>
+        ${amounts.balancePaise > 0 ? `<tr><td style="padding:3px 0;">Due Date</td><td style="padding:3px 0;text-align:right;">${formatInvoiceDate(invoice.due_date)}</td></tr>` : ''}
+      </table>
+      <div style="text-align:right;font-size:10.5px;color:#555;margin-top:4px;">Grand Total in Words: <strong>${numberToWords(amounts.grandTotalPaise / 100)}</strong></div>
+      ${amounts.paidPaise > 0 ? `<div style="text-align:right;font-size:10.5px;color:#167344;margin-top:2px;">Paid Amount in Words: <strong>${numberToWords(amounts.paidPaise / 100)}</strong></div>` : ''}
+      ${renderInvoicePayments(invoice, amounts)}
+    </div>`;
+};
+
+const paymentCancellationRefundPolicy = `
+<section class="vjc-policy-card">
+  <h2>Payment, Cancellation &amp; Refund Policy</h2>
+  <ol class="vjc-policy-list">
+    <li>All booking fees, advance payments and partial payments shall be adjusted against the agreed service charges.</li>
+    <li>In the event of voluntary cancellation, change of mind, personal or financial circumstances, or unwillingness to continue the services, the client shall not be entitled to an automatic refund.</li>
+    <li>VJC Overseas reserves the right to retain reasonable charges for services rendered, administrative work completed and documented non-recoverable third-party expenses.</li>
+    <li>Any eligible refund shall be assessed in accordance with the applicable service-specific refund policy and applicable law. This policy does not restrict the client's statutory rights.</li>
+  </ol>
+</section>`;
 
 const configuredInvoiceApiBaseUrl = String(process.env.INVOICE_API_PUBLIC_URL || '').trim();
 const productionInvoiceAppUrl = String(
@@ -244,623 +370,30 @@ Regards,
     console.log('✅ Chairman mail sent!');
   },
 
-  sendClientInvoiceMail: async (invoice) => {
-    // ── tax split from the stored breakdown (same source as the PDF) ───────
-    const tax = taxBreakdown(invoice);
-    const isIGST = tax.isIGST;
-    const taxAmountTotal = isIGST ? tax.igst : tax.cgst + tax.sgst;
-    const halfTaxPercent = tax.halfRate;
-    const cgstAmount = tax.cgst;
-    const sgstAmount = tax.sgst;
+  sendClientInvoiceMail: async (invoice, pdfBuffer) => {
+    if (!Buffer.isBuffer(pdfBuffer) || pdfBuffer.length === 0) {
+      throw new Error('A generated invoice PDF is required to email the client');
+    }
 
     const grandTotalNum = Number(invoice.grand_total || invoice.total_amount || 0);
-    const subtotalNum = Number(invoice.subtotal || 0);
-    const invoiceAmountNum = Number(
-      invoice.invoice_amount ?? (subtotalNum - taxAmountTotal)
-    );
-
-    // Amount in words (simple Indian numbering, integer rupees only)
-    const numberToWords = (num) => {
-      const a = [
-        '', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten',
-        'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen',
-        'Eighteen', 'Nineteen',
-      ];
-      const b = [
-        '', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety',
-      ];
-      const inWords = (n) => {
-        if (n < 20) return a[n];
-        if (n < 100) return b[Math.floor(n / 10)] + (n % 10 ? ' ' + a[n % 10] : '');
-        if (n < 1000)
-          return a[Math.floor(n / 100)] + ' Hundred' + (n % 100 ? ' ' + inWords(n % 100) : '');
-        if (n < 100000)
-          return inWords(Math.floor(n / 1000)) + ' Thousand' + (n % 1000 ? ' ' + inWords(n % 1000) : '');
-        if (n < 10000000)
-          return inWords(Math.floor(n / 100000)) + ' Lakh' + (n % 100000 ? ' ' + inWords(n % 100000) : '');
-        return inWords(Math.floor(n / 10000000)) + ' Crore' + (n % 10000000 ? ' ' + inWords(n % 10000000) : '');
-      };
-      const intPart = Math.round(num);
-      if (intPart === 0) return 'Zero';
-      return inWords(intPart);
-    };
-
-    const grandTotalWords = `${numberToWords(grandTotalNum)} Only`;
-    const currency = invoice.currency || 'INR';
-
-  const html = `
-<head>
-<style>
-  @media only screen and (max-width: 600px) {
-    .vjc-stack-table, .vjc-stack-table tr, .vjc-stack-table td {
-      display: block !important;
-      width: 100% !important;
-      box-sizing: border-box !important;
-      text-align: left !important;
-    }
-    .vjc-logo {
-      height: 75px !important;
-    }
-    .vjc-label {
-      white-space: normal !important;
-    }
-    .vjc-outer-pad {
-      padding-left: 14px !important;
-      padding-right: 14px !important;
-    }
-  }
-  @media only screen and (min-width: 601px) and (max-width: 820px) {
-    .vjc-logo {
-      height: 80px !important;
-    }
-  }
-</style>
-</head>
-<body>
-<div style="font-family:Arial,Helvetica,sans-serif;background:#eef1f4;padding:20px;">
-  <div class="vjc-outer-pad" style="max-width:760px;margin:auto;background:#fff;border:1px solid #e2e2e2;border-radius:4px;overflow:hidden;">
-
-    <div style="height:5px;background:#1976d2;"></div>
-
-    <!-- Header -->
-    <table class="vjc-stack-table" style="width:100%;border-collapse:collapse;padding:0;">
-      <tr>
-<td style="vertical-align:top;width:30%;padding:22px 0 0 28px;">
-  <img
-src="https://vjc-invoice-backend.vercel.app/vjc-overseas-logo.png"
-    alt="VJC Overseas"
-    class="vjc-logo"
-    style="height:90px;display:block;margin:0;padding:0;"
-  />
-</td>
-        <td style="vertical-align:top;width:70%;text-align:right;padding:22px 28px 0 0;">
-          <div style="font-size:24px;font-weight:800;color:#111;letter-spacing:0.5px;">INVOICE</div>
-          <div style="font-size:12.5px;font-weight:700;color:#222;margin-top:5px;">
-            VJC Immigration And Visa Consultants Pvt. Ltd.,
-          </div>
-          <div style="font-size:11.5px;color:#555;margin-top:3px;line-height:1.5;">
-            GST No: ${invoice.company_gstin || '36AAFCV2627Q1ZR'}<br/>
-            Company Number: ${invoice.company_phone || '+919160449000'}<br/>
-            Email: ${invoice.company_email || 'info@vjcoverseas.com'}
-          </div>
-        </td>
-      </tr>
-    </table>
-
-    <div style="padding:0 28px;">
-      <hr style="border:none;border-top:1px solid #e6e6e6;margin:4px 0 12px 0;" />
-    </div>
-    <!-- Bill To / Invoice meta -->
-    <table class="vjc-stack-table" style="width:100%;border-collapse:collapse;padding:0 28px;">
-      <tr>
-        <td style="vertical-align:top;width:55%;padding:0 0 0 28px;">
-          <div style="font-size:13px;font-weight:700;color:#222;margin-bottom:7px;">Bill To</div>
-          <table style="font-size:12px;color:#333;border-collapse:collapse;">
-<tr><td class="vjc-label" style="font-weight:700;padding:2px 6px 2px 0;white-space:nowrap;">Name :</td><td style="padding:2px 0;">${invoice.customer_name || '-'}</td></tr>           <tr><td class="vjc-label" style="font-weight:700;padding:2px 6px 2px 0;white-space:nowrap;">Email :</td><td style="padding:2px 0;">${invoice.customer_email || '-'}</td></tr>
-            <tr><td class="vjc-label" style="font-weight:700;padding:2px 6px 2px 0;white-space:nowrap;">Mobile :</td><td style="padding:2px 0;">${invoice.customer_phone || '-'}</td></tr>
-<tr><td class="vjc-label" style="font-weight:700;padding:2px 6px 2px 0;white-space:nowrap;vertical-align:top;">Address :</td><td style="padding:2px 0;">${invoice.customer_address || '-'}</td></tr>
-${invoice.customer_gstin ? `<tr><td class="vjc-label" style="font-weight:700;padding:2px 6px 2px 0;white-space:nowrap;">GSTIN :</td><td style="padding:2px 0;">${invoice.customer_gstin}</td></tr>` : ''}
-          </table>
-        </td>
-        <td style="vertical-align:top;width:45%;padding:0 28px 0 0;">
-          <table class="vjc-stack-table" style="font-size:12px;color:#333;border-collapse:collapse;margin-left:auto;">
-            <tr><td class="vjc-label" style="font-weight:700;padding:2px 6px 2px 0;white-space:nowrap;">Client ID :</td><td style="padding:2px 0;text-align:right;">${invoice.customer_id || '-'}</td></tr>
-            <tr><td class="vjc-label" style="font-weight:700;padding:2px 6px 2px 0;white-space:nowrap;">Service Type :</td><td style="padding:2px 0;text-align:right;">${invoice.service_type || '-'}</td></tr>
-                       <tr><td class="vjc-label" style="font-weight:700;padding:2px 6px 2px 0;white-space:nowrap;">Invoice Number :</td><td style="padding:2px 0;text-align:right;">${invoice.invoice_number || '-'}</td></tr>
-<tr><td class="vjc-label" style="font-weight:700;padding:2px 6px 2px 0;white-space:nowrap;">Invoice Date :</td><td style="padding:2px 0;text-align:right;">${invoice.invoice_date ? new Date(invoice.invoice_date).toLocaleDateString("en-GB").replace(/\//g, "-") : "-"}</td></tr>
-          </table>
-        </td>
-      </tr>
-    </table>
-
-    ${(invoice.pax && invoice.pax.length > 0) ? `
-    <div style="padding:16px 28px 0 28px;">
-      <div style="font-size:13px;font-weight:700;color:#222;margin-bottom:6px;">Travelers</div>
-      <table style="width:100%;border-collapse:collapse;font-size:12px;color:#333;">
-        ${invoice.pax.map((p, i) => `
-        <tr style="${i % 2 === 0 ? 'background:#f8f9fa;' : ''}">
-          <td style="padding:5px 10px;">${i + 1}. ${p.name || '-'}</td>
-        </tr>`).join('')}
-      </table>
-    </div>` : ''}
-
-    ${(() => {
-      let items = [];
-      try { items = typeof invoice.items === 'string' ? JSON.parse(invoice.items) : (invoice.items || []); } catch (e) { items = []; }
-      if (!items.length || (items.length < 2 && !items.some((item) => item?.applicant_type))) return '';
-
-      const taxableItems = items.filter((it) => it.taxable !== false);       // old items (no `taxable` field) → treated as taxable, unchanged
-      const passThroughItems = items.filter((it) => it.taxable === false);
-
-      const renderRows = (arr) => arr.map((it, i) => `
-        <tr style="${i % 2 === 0 ? 'background:#f8f9fa;' : ''}">
-          <td style="padding:5px 10px;">${it.description || '-'}</td>
-          <td style="padding:5px 10px;">${it.applicant_type || '-'}</td>
-          <td style="padding:5px 10px;text-align:right;">${it.quantity || '-'}</td>
-          <td style="padding:5px 10px;text-align:right;">${it.unit_price == null ? '-' : `₹${Number(it.unit_price).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`}</td>
-          <td style="padding:5px 10px;text-align:right;">₹${Number(it.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
-        </tr>`).join('');
-      const renderTable = (rows) => `
-        <tr style="background:#edf3f8;font-weight:700;">
-          <td style="padding:6px 10px;">Service</td>
-          <td style="padding:6px 10px;">Applicant Type</td>
-          <td style="padding:6px 10px;text-align:right;">Qty</td>
-          <td style="padding:6px 10px;text-align:right;">Unit Fee</td>
-          <td style="padding:6px 10px;text-align:right;">Amount</td>
-        </tr>${renderRows(rows)}`;
-
-      return `
-    ${taxableItems.length > 0 ? `
-    <div style="padding:16px 28px 0 28px;">
-      <div style="font-size:13px;font-weight:700;color:#222;margin-bottom:6px;">Professional / Service Charges</div>
-      <table style="width:100%;border-collapse:collapse;font-size:12px;color:#333;">
-        ${renderTable(taxableItems)}
-      </table>
-    </div>` : ''}
-    ${passThroughItems.length > 0 ? `
-    <div style="padding:16px 28px 0 28px;">
-      <div style="font-size:13px;font-weight:700;color:#222;margin-bottom:6px;">Reimbursement of Expenses (At Actuals)</div>
-      <table style="width:100%;border-collapse:collapse;font-size:12px;color:#333;">
-        ${renderTable(passThroughItems)}
-      </table>
-    </div>` : ''}`;
-    })()}
-
-   <!-- Totals -->
-    <div style="padding:22px 28px 0 28px;">
-      <table style="width:100%;border-collapse:collapse;font-size:12.5px;">
-<tr>
-  <td style="padding:4px 0;color:#333;font-weight:600;">Sub Total :</td>
-  <td style="padding:4px 0;text-align:right;font-weight:700;color:#222;">
-    INR ${subtotalNum.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-  </td>
-</tr>
-${Number(invoice.discount || 0) > 0 ? `
-<tr>
-  <td style="padding:4px 0;color:#d32f2f;font-weight:600;">Discount (${((Number(invoice.discount || 0) / (subtotalNum + Number(invoice.discount || 0))) * 100).toFixed(0)}%) :</td>
-  <td style="padding:4px 0;text-align:right;font-weight:700;color:#d32f2f;">
-    - INR ${Number(invoice.discount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-  </td>
-</tr>
-` : ''}
-
-${!(invoice.pax && invoice.pax.length > 0) ? `
-<tr>
-  <td style="padding:4px 0;color:#333;font-weight:600;">Invoice Amount :</td>
-  <td style="padding:4px 0;text-align:right;font-weight:700;color:#222;">
-    INR ${invoiceAmountNum.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-  </td>
-</tr>
-` : ''}
-${isIGST ? `
-<tr>
-  <td style="padding:4px 0;color:#333;font-weight:600;">IGST (${tax.rate}%) :</td>
-  <td style="padding:4px 0;text-align:right;font-weight:700;color:#222;">
-    INR ${taxAmountTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-  </td>
-</tr>
-` : `
-<tr>
-  <td style="padding:4px 0;color:#333;font-weight:600;">CGST (${halfTaxPercent}%) :</td>
-  <td style="padding:4px 0;text-align:right;font-weight:700;color:#222;">
-    INR ${cgstAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-  </td>
-</tr>
-
-<tr>
-  <td style="padding:4px 0;color:#333;font-weight:600;">SGST (${halfTaxPercent}%) :</td>
-  <td style="padding:4px 0;text-align:right;font-weight:700;color:#222;">
-    INR ${sgstAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-  </td>
-</tr>
-`}
-        ${Number(invoice.paid_amount || 0) > 0 ? `
-        <tr style="background:#f0fdf4;">
-          <td style="padding:4px 0 4px 6px;color:#16a34a;font-weight:700;">Paid Amount:</td>
-          <td style="padding:4px 6px 4px 0;text-align:right;font-weight:700;color:#16a34a;">
- INR ${Number(invoice.paid_amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-          </td>
-        </tr>
-        <tr style="background:#fff3f0;">
-          <td style="padding:4px 0 10px 6px;color:#d32f2f;font-weight:700;">Balance Amount:</td>
-          <td style="padding:4px 6px 10px 0;text-align:right;font-weight:700;color:#d32f2f;">
-INR ${Number(invoice.balance_amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}          </td>
-        </tr>
-        <tr style="background:#fff8e1;">
-          <td style="padding:4px 0 10px 6px;color:#856404;font-weight:700;">Due Date:</td>
-          <td style="padding:4px 6px 10px 0;text-align:right;font-weight:700;color:#856404;">
-${invoice.due_date ? new Date(invoice.due_date).toLocaleDateString("en-GB").replace(/\//g, "-") : "-"}          </td>
-        </tr>` : ''}
-      </table>
-      <hr style="border:none;border-top:1px solid #e6e6e6;margin:0 0 8px 0;" />
-      <table style="width:100%;border-collapse:collapse;">
-        <tr>
-          <td style="padding:2px 0;font-size:14px;font-weight:800;color:#111;">Grand Total :</td>
-          <td style="padding:2px 0;text-align:right;font-size:14px;font-weight:800;color:#1565c0;">
- INR ${grandTotalNum.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-          </td>
-        </tr>
-      </table>
-      <div style="text-align:right;font-size:11.5px;color:#555;margin-top:3px;">
-        Grand Total in Word : <strong>${grandTotalWords}</strong>
-      </div>
-      ${Number(invoice.paid_amount || 0) > 0 ? `
-      <div style="margin-top:6px;text-align:right;font-size:11.5px;color:#16a34a;font-weight:700;">
-        Paid Amount in Word : <strong>${numberToWords(Number(invoice.paid_amount))} Only</strong>
-      </div>` : ''}
-    </div>
-
-    <!-- Description -->
-    ${invoice.notes ? `
-    <div style="padding:16px 28px 0 28px;">
-      <div style="font-size:13px;font-weight:700;color:#222;margin-bottom:5px;">Description</div>
-      <div style="font-size:12px;color:#555;background:#f8f9fa;padding:10px 14px;border-radius:4px;line-height:1.6;">
-        ${invoice.notes}
-      </div>
-    </div>` : ''}
-    <!-- Terms -->
-    <div style="padding:20px 28px 24px 28px;">
-      <div style="font-size:13px;font-weight:700;color:#222;margin-bottom:5px;">Notes / Terms &amp; Conditions</div>
-      <div style="font-size:11px;color:#555;line-height:1.6;">
-        <strong>Invoice Terms &amp; Conditions</strong><br/>
-        <strong>Mode of Payment</strong><br/>
-        Payments can be made via bank transfer, UPI, cheque, or any other method as communicated.
-        All charges related to international transfers (if applicable) must be borne by the client.<br/>
-        <strong>Service Delivery</strong><br/>
-        Services will be rendered as per the agreed scope. VJC Overseas is not responsible for delays
-        or failures due to incomplete documentation or non-cooperation by the client.<br/>
-        <strong>Third-Party Charges</strong><br/>
-        Any government, embassy, university, or third-party fees are not included in this invoice
-        unless specifically mentioned. The client is solely responsible for paying these charges.<br/>
-        <strong>Changes and Cancellations</strong><br/>
-        Any changes in service scope requested after payment may result in additional charges.
-        Cancellations must be made in writing and are subject to VJC Overseas' cancellation policy.<br/>
-        <strong>Limitation of Liability</strong><br/>
-        VJC Overseas will not be liable for any losses arising from visa rejection, university admission
-        denial, or any outcome beyond our direct control.
-      </div>
-    </div>
-
-    <div style="background:#111;color:#ddd;text-align:center;font-size:11px;padding:13px 18px;">
-      VJC Immigration And Visa Consultants Pvt. Ltd., - 62/A, Sundari Reddy Bhavan, Ground Floor, Vengalrao Nagar,
-      S.R.Nagar, Hyderabad-500038, Telangana, India.
-    </div>
-  </div>
-</div>
-</body>
-    `;
-
-        await transporter.invoice.sendMail({
+    await transporter.invoice.sendMail({
       from: `"VJC Overseas" <${process.env.EMAIL_USER_INVOICE}>`,
       to: invoice.customer_email,
-      subject: `Invoice ${invoice.invoice_number} - ₹${grandTotalNum.toLocaleString('en-IN')}`,
-      html,
+      subject: `Invoice ${invoice.invoice_number} - ?${grandTotalNum.toLocaleString('en-IN')}`,
+      html: `<div style="font-family:Arial,Helvetica,sans-serif;color:#202b38;">
+        <p>Dear ${escapeEmailHtml(invoice.customer_name || 'Customer')},</p>
+        <p>Your invoice <strong>${escapeEmailHtml(invoice.invoice_number || '')}</strong> is attached as a PDF.</p>
+        <p>Regards,<br><strong>VJC Overseas</strong></p>
+      </div>`,
+      attachments: [{
+        filename: `Invoice-${String(invoice.invoice_number || 'invoice').replace(/[^\w.-]/g, '_')}.pdf`,
+        content: pdfBuffer,
+        contentType: 'application/pdf',
+      }],
     });
-    console.log('✅ Client mail sent!');
+    console.log('? Client mail sent!');
   },
-  buildClientInvoiceHtml: (invoice) => {
-    // Tax rows come from the stored breakdown (spec section 04): exact paise,
-    // residual paisa goes to SGST/IGST, rate shown exactly (e.g. 2.5%, not 3%).
-    const tax = taxBreakdown(invoice);
-    const isIGST = tax.isIGST;
-    const taxAmountTotal = isIGST ? tax.igst : tax.cgst + tax.sgst;
-    const halfTaxPercent = tax.halfRate;
-    const cgstAmount = tax.cgst;
-    const sgstAmount = tax.sgst;
-
-    const grandTotalNum = Number(invoice.grand_total || invoice.total_amount || 0);
-    const subtotalNum = Number(invoice.subtotal || 0);
-    const invoiceAmountNum = Number(
-      invoice.invoice_amount ?? (subtotalNum - taxAmountTotal)
-    );
-
-    const numberToWords = (num) => {
-      const a = [
-        '', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten',
-        'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen',
-        'Eighteen', 'Nineteen',
-      ];
-      const b = [
-        '', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety',
-      ];
-      const inWords = (n) => {
-        if (n < 20) return a[n];
-        if (n < 100) return b[Math.floor(n / 10)] + (n % 10 ? ' ' + a[n % 10] : '');
-        if (n < 1000)
-          return a[Math.floor(n / 100)] + ' Hundred' + (n % 100 ? ' ' + inWords(n % 100) : '');
-        if (n < 100000)
-          return inWords(Math.floor(n / 1000)) + ' Thousand' + (n % 1000 ? ' ' + inWords(n % 1000) : '');
-        if (n < 10000000)
-          return inWords(Math.floor(n / 100000)) + ' Lakh' + (n % 100000 ? ' ' + inWords(n % 100000) : '');
-        return inWords(Math.floor(n / 10000000)) + ' Crore' + (n % 10000000 ? ' ' + inWords(n % 10000000) : '');
-      };
-      const intPart = Math.round(num);
-      if (intPart === 0) return 'Zero';
-      return inWords(intPart);
-    };
-
-    const grandTotalWords = `${numberToWords(grandTotalNum)} Only`;
-
-    const html = `
-<head>
-<style>
-  @media only screen and (max-width: 600px) {
-    .vjc-stack-table, .vjc-stack-table tr, .vjc-stack-table td {
-      display: block !important;
-      width: 100% !important;
-      box-sizing: border-box !important;
-      text-align: left !important;
-    }
-    .vjc-logo {
-      height: 75px !important;
-    }
-    .vjc-label {
-      white-space: normal !important;
-    }
-    .vjc-outer-pad {
-      padding-left: 14px !important;
-      padding-right: 14px !important;
-    }
-  }
-  @media only screen and (min-width: 601px) and (max-width: 820px) {
-    .vjc-logo {
-      height: 80px !important;
-    }
-  }
-</style>
-</head>
-<body>
-<div style="font-family:Arial,Helvetica,sans-serif;background:#eef1f4;padding:20px;">
-  <div class="vjc-outer-pad" style="max-width:760px;margin:auto;background:#fff;border:1px solid #e2e2e2;border-radius:4px;overflow:hidden;">
-
-    <div style="height:5px;background:#1976d2;"></div>
-
-    <table class="vjc-stack-table" style="width:100%;border-collapse:collapse;padding:0;">
-      <tr>
-<td style="vertical-align:top;width:30%;padding:22px 0 0 28px;">
-  <img
-src="https://vjc-invoice-backend.vercel.app/vjc-overseas-logo.png"
-    alt="VJC Overseas"
-    class="vjc-logo"
-    style="height:90px;display:block;margin:0;padding:0;"
-  />
-</td>
-        <td style="vertical-align:top;width:70%;text-align:right;padding:22px 28px 0 0;">
-          <div style="font-size:24px;font-weight:800;color:#111;letter-spacing:0.5px;">INVOICE</div>
-          <div style="font-size:12.5px;font-weight:700;color:#222;margin-top:5px;">
-            VJC Immigration And Visa Consultants Pvt. Ltd.,
-          </div>
-          <div style="font-size:11.5px;color:#555;margin-top:3px;line-height:1.5;">
-            GST No: ${invoice.company_gstin || '36AAFCV2627Q1ZR'}<br/>
-            Company Number: ${invoice.company_phone || '+919160449000'}<br/>
-            Email: ${invoice.company_email || 'info@vjcoverseas.com'}
-          </div>
-        </td>
-      </tr>
-    </table>
-
-    <div style="padding:0 28px;">
-      <hr style="border:none;border-top:1px solid #e6e6e6;margin:4px 0 12px 0;" />
-    </div>
-    <table class="vjc-stack-table" style="width:100%;border-collapse:collapse;padding:0 28px;">
-      <tr>
-        <td style="vertical-align:top;width:55%;padding:0 0 0 28px;">
-          <div style="font-size:13px;font-weight:700;color:#222;margin-bottom:7px;">Bill To</div>
-          <table style="font-size:12px;color:#333;border-collapse:collapse;">
-<tr><td class="vjc-label" style="font-weight:700;padding:2px 6px 2px 0;white-space:nowrap;">Name :</td><td style="padding:2px 0;">${invoice.customer_name || '-'}</td></tr>           <tr><td class="vjc-label" style="font-weight:700;padding:2px 6px 2px 0;white-space:nowrap;">Email :</td><td style="padding:2px 0;">${invoice.customer_email || '-'}</td></tr>
-            <tr><td class="vjc-label" style="font-weight:700;padding:2px 6px 2px 0;white-space:nowrap;">Mobile :</td><td style="padding:2px 0;">${invoice.customer_phone || '-'}</td></tr>
-<tr><td class="vjc-label" style="font-weight:700;padding:2px 6px 2px 0;white-space:nowrap;vertical-align:top;">Address :</td><td style="padding:2px 0;">${invoice.customer_address || '-'}</td></tr>
-${invoice.customer_gstin ? `<tr><td class="vjc-label" style="font-weight:700;padding:2px 6px 2px 0;white-space:nowrap;">GSTIN :</td><td style="padding:2px 0;">${invoice.customer_gstin}</td></tr>` : ''}
-          </table>
-        </td>
-        <td style="vertical-align:top;width:45%;padding:0 28px 0 0;">
-          <table class="vjc-stack-table" style="font-size:12px;color:#333;border-collapse:collapse;margin-left:auto;">
-            <tr><td class="vjc-label" style="font-weight:700;padding:2px 6px 2px 0;white-space:nowrap;">Client ID :</td><td style="padding:2px 0;text-align:right;">${invoice.customer_id || '-'}</td></tr>
-            <tr><td class="vjc-label" style="font-weight:700;padding:2px 6px 2px 0;white-space:nowrap;">Service Type :</td><td style="padding:2px 0;text-align:right;">${invoice.service_type || '-'}</td></tr>
-            <tr><td class="vjc-label" style="font-weight:700;padding:2px 6px 2px 0;white-space:nowrap;">Invoice Number :</td><td style="padding:2px 0;text-align:right;">${invoice.invoice_number || '-'}</td></tr>
-           <tr><td class="vjc-label" style="font-weight:700;padding:2px 6px 2px 0;white-space:nowrap;">Invoice Date :</td><td style="padding:2px 0;text-align:right;">${invoice.invoice_date ? new Date(invoice.invoice_date).toLocaleDateString("en-GB").replace(/\//g, "-") : "-"}</td></tr>
-          </table>
-</td>
-      </tr>
-    </table>
-
-    ${(invoice.pax && invoice.pax.length > 0) ? `
-    <div style="padding:16px 28px 0 28px;">
-      <div style="font-size:13px;font-weight:700;color:#222;margin-bottom:6px;">Travelers</div>
-      <table style="width:100%;border-collapse:collapse;font-size:12px;color:#333;">
-        ${invoice.pax.map((p, i) => `
-        <tr style="${i % 2 === 0 ? 'background:#f8f9fa;' : ''}">
-          <td style="padding:5px 10px;">${i + 1}. ${p.name || '-'}</td>
-        </tr>`).join('')}
-      </table>
-    </div>` : ''}
-
-    ${(() => {
-      let items = [];
-      try { items = typeof invoice.items === 'string' ? JSON.parse(invoice.items) : (invoice.items || []); } catch (e) { items = []; }
-      if (!items.length || (items.length < 2 && !items.some((item) => item?.applicant_type))) return '';
-
-      // Zero-value lines are not printed (spec section 04).
-      const { taxable: taxableItems, passThrough: passThroughItems } = visibleLines(items);
-
-      const renderRows = (arr) => arr.map((it, i) => `
-        <tr style="${i % 2 === 0 ? 'background:#f8f9fa;' : ''}">
-          <td style="padding:5px 10px;">${it.description || '-'}</td>
-          <td style="padding:5px 10px;">${it.applicant_type || '-'}</td>
-          <td style="padding:5px 10px;text-align:right;">${it.quantity || '-'}</td>
-          <td style="padding:5px 10px;text-align:right;">${it.unit_price == null ? '-' : `₹${Number(it.unit_price).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`}</td>
-          <td style="padding:5px 10px;text-align:right;">₹${Number(it.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
-        </tr>`).join('');
-      const renderTable = (rows) => `
-        <tr style="background:#edf3f8;font-weight:700;">
-          <td style="padding:6px 10px;">Service</td>
-          <td style="padding:6px 10px;">Applicant Type</td>
-          <td style="padding:6px 10px;text-align:right;">Qty</td>
-          <td style="padding:6px 10px;text-align:right;">Unit Fee</td>
-          <td style="padding:6px 10px;text-align:right;">Amount</td>
-        </tr>${renderRows(rows)}`;
-
-      return `
-    ${taxableItems.length > 0 ? `
-    <div style="padding:16px 28px 0 28px;">
-      <div style="font-size:13px;font-weight:700;color:#222;margin-bottom:6px;">Professional / Service Charges</div>
-      <table style="width:100%;border-collapse:collapse;font-size:12px;color:#333;">
-        ${renderTable(taxableItems)}
-      </table>
-    </div>` : ''}
-    ${passThroughItems.length > 0 ? `
-    <div style="padding:16px 28px 0 28px;">
-      <div style="font-size:13px;font-weight:700;color:#222;margin-bottom:6px;">Reimbursement of Expenses (At Actuals)</div>
-      <table style="width:100%;border-collapse:collapse;font-size:12px;color:#333;">
-        ${renderTable(passThroughItems)}
-      </table>
-    </div>` : ''}`;
-    })()}
-
-        <div style="padding:22px 28px 0 28px;">
-      <table style="width:100%;border-collapse:collapse;font-size:12.5px;">
-<tr>
-  <td style="padding:4px 0;color:#333;font-weight:600;">Sub Total :</td>
-  <td style="padding:4px 0;text-align:right;font-weight:700;color:#222;">
-    INR ${subtotalNum.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-  </td>
-</tr>
-${Number(invoice.discount || 0) > 0 ? `
-<tr>
-  <td style="padding:4px 0;color:#d32f2f;font-weight:600;">Discount (${((Number(invoice.discount || 0) / (subtotalNum + Number(invoice.discount || 0))) * 100).toFixed(0)}%) :</td>
-  <td style="padding:4px 0;text-align:right;font-weight:700;color:#d32f2f;">
-    - INR ${Number(invoice.discount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-  </td>
-</tr>
-` : ''}
-
-${!(invoice.pax && invoice.pax.length > 0) ? `
-<tr>
-  <td style="padding:4px 0;color:#333;font-weight:600;">Invoice Amount :</td>
-  <td style="padding:4px 0;text-align:right;font-weight:700;color:#222;">
-    INR ${invoiceAmountNum.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-  </td>
-</tr>
-` : ''}
-
-${isIGST ? `
-<tr>
-  <td style="padding:4px 0;color:#333;font-weight:600;">IGST (${tax.rate}%) :</td>
-  <td style="padding:4px 0;text-align:right;font-weight:700;color:#222;">
-    INR ${taxAmountTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-  </td>
-</tr>
-` : `
-<tr>
-  <td style="padding:4px 0;color:#333;font-weight:600;">CGST (${halfTaxPercent}%) :</td>
-  <td style="padding:4px 0;text-align:right;font-weight:700;color:#222;">
-    INR ${cgstAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-  </td>
-</tr>
-
-<tr>
-  <td style="padding:4px 0;color:#333;font-weight:600;">SGST (${halfTaxPercent}%) :</td>
-  <td style="padding:4px 0;text-align:right;font-weight:700;color:#222;">
-    INR ${sgstAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-  </td>
-</tr>
-`}
-        ${Number(invoice.paid_amount || 0) > 0 ? `
-        <tr style="background:#f0fdf4;">
-          <td style="padding:4px 0 4px 6px;color:#16a34a;font-weight:700;">Paid Amount:</td>
-          <td style="padding:4px 6px 4px 0;text-align:right;font-weight:700;color:#16a34a;">
- INR ${Number(invoice.paid_amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-          </td>
-        </tr>
-        <tr style="background:#fff3f0;">
-          <td style="padding:4px 0 10px 6px;color:#d32f2f;font-weight:700;">Balance Amount:</td>
-          <td style="padding:4px 6px 10px 0;text-align:right;font-weight:700;color:#d32f2f;">
-INR ${Number(invoice.balance_amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}          </td>
-        </tr>
-        <tr style="background:#fff8e1;">
-          <td style="padding:4px 0 10px 6px;color:#856404;font-weight:700;">Due Date:</td>
-          <td style="padding:4px 6px 10px 0;text-align:right;font-weight:700;color:#856404;">
-${invoice.due_date ? new Date(invoice.due_date).toLocaleDateString("en-GB").replace(/\//g, "-") : "-"}          </td>
-        </tr>` : ''}
-      </table>
-      <hr style="border:none;border-top:1px solid #e6e6e6;margin:0 0 8px 0;" />
-      <table style="width:100%;border-collapse:collapse;">
-        <tr>
-          <td style="padding:2px 0;font-size:14px;font-weight:800;color:#111;">Grand Total :</td>
-          <td style="padding:2px 0;text-align:right;font-size:14px;font-weight:800;color:#1565c0;">
- INR ${grandTotalNum.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-          </td>
-        </tr>
-      </table>
-      <div style="text-align:right;font-size:11.5px;color:#555;margin-top:3px;">
-        Grand Total in Word : <strong>${grandTotalWords}</strong>
-      </div>
-      ${Number(invoice.paid_amount || 0) > 0 ? `
-      <div style="margin-top:6px;text-align:right;font-size:11.5px;color:#16a34a;font-weight:700;">
-        Paid Amount in Word : <strong>${numberToWords(Number(invoice.paid_amount))} Only</strong>
-      </div>` : ''}
-    </div>
-
-    ${invoice.notes ? `
-    <div style="padding:16px 28px 0 28px;">
-      <div style="font-size:13px;font-weight:700;color:#222;margin-bottom:5px;">Description</div>
-      <div style="font-size:12px;color:#555;background:#f8f9fa;padding:10px 14px;border-radius:4px;line-height:1.6;">
-        ${invoice.notes}
-      </div>
-    </div>` : ''}
-    <div style="padding:20px 28px 24px 28px;">
-      <div style="font-size:13px;font-weight:700;color:#222;margin-bottom:5px;">Notes / Terms &amp; Conditions</div>
-      <div style="font-size:11px;color:#555;line-height:1.6;">
-        <strong>Invoice Terms &amp; Conditions</strong><br/>
-        <strong>Mode of Payment</strong><br/>
-        Payments can be made via bank transfer, UPI, cheque, or any other method as communicated.
-        All charges related to international transfers (if applicable) must be borne by the client.<br/>
-        <strong>Service Delivery</strong><br/>
-        Services will be rendered as per the agreed scope. VJC Overseas is not responsible for delays
-        or failures due to incomplete documentation or non-cooperation by the client.<br/>
-        <strong>Third-Party Charges</strong><br/>
-        Any government, embassy, university, or third-party fees are not included in this invoice
-        unless specifically mentioned. The client is solely responsible for paying these charges.<br/>
-        <strong>Changes and Cancellations</strong><br/>
-        Any changes in service scope requested after payment may result in additional charges.
-        Cancellations must be made in writing and are subject to VJC Overseas' cancellation policy.<br/>
-        <strong>Limitation of Liability</strong><br/>
-        VJC Overseas will not be liable for any losses arising from visa rejection, university admission
-        denial, or any outcome beyond our direct control.
-      </div>
-    </div>
-
-    <div style="background:#111;color:#ddd;text-align:center;font-size:11px;padding:13px 18px;">
-      VJC Immigration And Visa Consultants Pvt. Ltd., - 62/A, Sundari Reddy Bhavan, Ground Floor, Vengalrao Nagar,
-      S.R.Nagar, Hyderabad-500038, Telangana, India.
-    </div>
-  </div>
-</div>
-</body>
-    `;
-
-    return html;
-  },
+  buildClientInvoiceHtml,
 
   // ─── NEW: Quote → Customer mail ───────────────────────────────
   sendQuoteToCustomerMail: async (quote) => {
@@ -1293,6 +826,63 @@ ${invoice.due_date ? new Date(invoice.due_date).toLocaleDateString("en-GB").repl
   },
 
   // NEW — Agreement PDF mail (Client + Director; Manager intentionally skipped for now)
+  sendAgreementSigningLink: async (data) => {
+    if (!data.customer_email || !data.sign_link) throw new Error('Customer email and signing link are required');
+    const name = escapeEmailHtml(data.customer_name || 'Customer');
+    await transporter.agreement.sendMail({
+      from: `"VJC Overseas" <${process.env.EMAIL_USER_AGREEMENT}>`,
+      to: data.customer_email,
+      subject: `Please review and sign Agreement ${data.agreement_number}`,
+      html: `<div style="font-family:Arial,sans-serif;max-width:600px;margin:auto;padding:24px;color:#202b38">
+        <h2 style="color:#173b60">Your VJC Overseas service agreement</h2>
+        <p>Dear ${name},</p>
+        <p>Your agreement <strong>${escapeEmailHtml(data.agreement_number)}</strong> is ready for review.</p>
+        <p>Open the secure link below. We will send a one-time verification code to your registered email before you can sign.</p>
+        <p style="text-align:center;margin:24px 0"><a href="${escapeEmailHtml(data.sign_link)}" style="display:inline-block;padding:12px 20px;background:#173b60;color:#fff;text-decoration:none;border-radius:6px;font-weight:700">Review agreement</a></p>
+        <p style="font-size:12px;color:#64748b">If you did not expect this agreement, contact VJC Overseas before signing.</p>
+      </div>`,
+    });
+  },
+
+  sendAgreementOtp: async ({ customerEmail, customerName, agreementNo, otp, expiresMinutes }) => {
+    if (!customerEmail || !/^\d{6}$/.test(String(otp || ''))) throw new Error('A registered email and valid verification code are required');
+    await transporter.agreement.sendMail({
+      from: `"VJC Overseas" <${process.env.EMAIL_USER_AGREEMENT}>`,
+      to: customerEmail,
+      subject: `Email verification code for Agreement ${agreementNo}`,
+      html: `<div style="font-family:Arial,sans-serif;max-width:600px;margin:auto;padding:24px;color:#202b38">
+        <h2 style="color:#173b60">Verify your email to sign</h2>
+        <p>Dear ${escapeEmailHtml(customerName || 'Customer')},</p>
+        <p>Enter this one-time code on the agreement page:</p>
+        <p style="font-size:28px;font-weight:800;letter-spacing:6px;color:#173b60">${otp}</p>
+        <p>This code expires in ${Number(expiresMinutes)} minutes. VJC staff will never ask you to share it.</p>
+        <p style="font-size:12px;color:#64748b">Agreement ${escapeEmailHtml(agreementNo)} · If you did not request this code, ignore this email.</p>
+      </div>`,
+    });
+  },
+
+  sendSignedAgreementCopy: async (data, pdfBuffer) => {
+    if (!data.customer_email || !Buffer.isBuffer(pdfBuffer) || !pdfBuffer.length) {
+      throw new Error('Customer email and signed agreement PDF are required');
+    }
+    await transporter.agreement.sendMail({
+      from: `"VJC Overseas" <${process.env.EMAIL_USER_AGREEMENT}>`,
+      to: data.customer_email,
+      subject: `Signed agreement ${data.agreement_number} — VJC Overseas`,
+      html: `<div style="font-family:Arial,sans-serif;max-width:600px;margin:auto;padding:24px;color:#202b38">
+        <h2 style="color:#173b60">Your signed agreement</h2>
+        <p>Dear ${escapeEmailHtml(data.customer_name || 'Customer')},</p>
+        <p>Attached is the signed copy of agreement <strong>${escapeEmailHtml(data.agreement_number)}</strong>. This document is locked after signing.</p>
+        <p>Regards,<br><strong>VJC Overseas</strong></p>
+      </div>`,
+      attachments: [{
+        filename: `${String(data.agreement_number || 'agreement').replace(/[^\w.-]/g, '_')}-signed.pdf`,
+        content: pdfBuffer,
+        contentType: 'application/pdf',
+      }],
+    });
+  },
+
   sendAgreementMail: async (data, pdfBuffer) => {
     const recipients = [data.customer_email, process.env.DIRECTOR_EMAIL].filter(Boolean);
     if (recipients.length === 0) {

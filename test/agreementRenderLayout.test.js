@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const agreementFields = require('../src/utils/agreementFields');
 const { render, TEMPLATES } = require('../src/agreements');
+const legacyGocTemplate = require('../src/agreements/legacyGocTemplate.json');
 
 const definitions = [
   ['GOC', 'Germany Opportunity Card'],
@@ -117,4 +118,31 @@ test('legacy GOC reflows into available space without repeated same-page continu
 
   assert.equal(sourcePages, 6);
   assert.ok(pdfPages < sourcePages, `expected fewer than ${sourcePages} pages, received ${pdfPages}`);
+});
+
+test('legacy GOC terms are editable while invoice and customer details remain dynamic', async () => {
+  const fields = agreementFields.buildDraftFields({
+    customer: {
+      name: 'Template Editor Client',
+      passport_number: 'EDITABLE123',
+      customer_id: 'CUS-EDITABLE',
+      address: '1 Test Road',
+    },
+    invoice: { invoice_number: 'INV-EDITABLE', total_amount: 1000, paid_amount: 0 },
+    template: { service_key: 'GOC', name: 'Germany Opportunity Card', defaults: {} },
+    now: new Date('2026-12-12T09:00:00Z'),
+  });
+  const pages = [...legacyGocTemplate.pages];
+  pages[1] += '\nADMIN EDITED LEGACY GOC CLAUSE.';
+  const result = await render('GOC', fields, {}, {
+    htmlOnly: true,
+    templatePages: pages,
+    templateVersion: 2,
+  });
+
+  assert.equal(result.version, 2);
+  assert.ok(result.html.includes('ADMIN EDITED LEGACY GOC CLAUSE.'));
+  assert.match(result.html, /CUS-EDITABLE/);
+  assert.match(result.html, /INV-EDITABLE/);
+  assert.match(result.html, /EDITABLE123/);
 });

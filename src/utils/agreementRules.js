@@ -4,9 +4,11 @@ const STATUS = Object.freeze({ DRAFT: 'Draft', GENERATED: 'Generated', SIGNED: '
 const canEdit = (agreement) => !!agreement && agreement.status === STATUS.DRAFT;
 const canGenerate = (agreement) => !!agreement && agreement.status === STATUS.DRAFT;
 const canUploadSigned = (agreement) => !!agreement && agreement.status === STATUS.GENERATED;
+const canUploadSignedFile = (agreement) =>
+  !!agreement && [STATUS.GENERATED, STATUS.SIGNED].includes(agreement.status);
 const canCancel = (agreement, role) =>
   !!agreement && String(role || '').toLowerCase() === 'chairman'
-  && (agreement.status === STATUS.GENERATED || agreement.status === STATUS.SIGNED);
+  && [STATUS.GENERATED, STATUS.SIGNED].includes(agreement.status);
 const canDownload = (agreement) => !!agreement && agreement.status !== STATUS.DRAFT;
 
 const SIGN_METHODS = ['Physical', 'Uploaded'];
@@ -27,6 +29,6 @@ const validateSignedUpload = ({ method, mime, size }) => {
 
 module.exports = {
   STATUS, SIGN_METHODS, MAX_SIGNED_FILE_BYTES, SIGNED_MIME_TYPES,
-  canEdit, canGenerate, canUploadSigned, canCancel, canDownload,
+  canEdit, canGenerate, canUploadSigned, canUploadSignedFile, canCancel, canDownload,
   agreementAllowsCaseOfficer, validateSignedUpload,
 };

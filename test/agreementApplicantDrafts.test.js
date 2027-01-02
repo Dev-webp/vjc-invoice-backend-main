@@ -17,6 +17,7 @@ test('creates separate applicant/service-line drafts with invoice-allocated tota
     customer_email: 'main@example.com',
     invoice_number: 'INV-41',
     service_type: 'Visa Service, Spouse Service',
+    approved_discount_code: 'VJC-DIS-202612-0003',
     items: [
       {
         line_key: 'main-service', item_id: 3, description: 'Visa Service',
@@ -42,6 +43,8 @@ test('creates separate applicant/service-line drafts with invoice-allocated tota
     subtotal: 1500,
     discount: 100,
     tax_amount: 270,
+    tax_percent: 18,
+    tax_type: 'CGST_SGST',
     total_amount: 1670,
     grand_total: 1670,
     paid_amount: 300,
@@ -153,7 +156,13 @@ test('creates separate applicant/service-line drafts with invoice-allocated tota
   assert.equal(prefill.fields.service_charges, 500);
   assert.equal(prefill.fields.total_amount, 557);
   assert.equal(prefill.fields.approved_discount, 33);
+  assert.equal(prefill.fields.approved_discount_code, 'VJC-DIS-202612-0003');
   assert.equal(prefill.fields.gst_amount, 90);
+
+  invoice.tax_type = 'IGST';
+  const interStatePrefill = await service.prefill(41, 'GOC', 0, 'main-service');
+  assert.equal(interStatePrefill.fields.invoice_breakdown.gst_label, 'Applicable GST (18 %)');
+  invoice.tax_type = 'CGST_SGST';
 
   const mainDraft = await service.createDraft({
     invoiceId: 41, serviceKey: 'GOC', applicantIndex: 0, serviceLineKey: 'main-service', userId: 7,
@@ -163,12 +172,21 @@ test('creates separate applicant/service-line drafts with invoice-allocated tota
   });
   assert.equal(mainDraft.agreement.fields.total_amount, 1113);
   assert.equal(spouseDraft.agreement.fields.total_amount, 557);
+  assert.equal(spouseDraft.agreement.fields.invoice_breakdown.standard_service_fee_paise, 55667);
+  assert.equal(spouseDraft.agreement.fields.invoice_breakdown.approved_discount_paise, 3333);
+  assert.equal(spouseDraft.agreement.fields.invoice_breakdown.gst_amount_paise, 9000);
+  assert.equal(spouseDraft.agreement.fields.approved_discount_code, 'VJC-DIS-202612-0003');
+  assert.equal(spouseDraft.agreement.fields.invoice_breakdown.gst_label, 'Applicable GST (18 %)');
   assert.equal(mainDraft.agreement.applicant_index, 0);
   assert.equal(spouseDraft.agreement.applicant_index, 1);
   const staleDraft = rows.get(mainDraft.agreement.id);
   staleDraft.fields = { ...staleDraft.fields, paid_date: '' };
   const reopened = await service.view(mainDraft.agreement.id);
   assert.equal(reopened.agreement.fields.paid_date, '2026-12-10');
+  invoice.approved_discount_code = 'VJC-DIS-202701-0001';
+  const refreshed = await service.view(mainDraft.agreement.id);
+  assert.equal(refreshed.agreement.fields.approved_discount_code, 'VJC-DIS-202701-0001');
+  invoice.approved_discount_code = 'VJC-DIS-202612-0003';
   const saved = await service.updateDraft({ id: mainDraft.agreement.id, edits: { paid_date: '' }, userId: 7 });
   assert.equal(saved.agreement.fields.paid_date, '2026-12-10');
   await assert.rejects(

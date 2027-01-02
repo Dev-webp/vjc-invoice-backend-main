@@ -1,6 +1,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { taxBreakdown, visibleLines, formatRate, parseSnapshot } = require('../src/utils/invoiceTax');
+const {
+  taxBreakdown, invoiceAmounts, visibleLines, formatRate, parseSnapshot,
+} = require('../src/utils/invoiceTax');
 
 test('snapshot intra-state: CGST and SGST add back to exact GST', () => {
   const t = taxBreakdown({
@@ -51,6 +53,45 @@ test('legacy invoice without snapshot uses stored tax_amount, split safely', () 
   assert.equal(t.source, 'legacy');
   assert.equal(Math.round((t.cgst + t.sgst) * 100), 10001);
   assert.equal(t.rate, '18');
+});
+
+test('commercial summary presents discount before taxable value using the sample sequence', () => {
+  const amounts = invoiceAmounts({
+    total_amount: 22881.36,
+    subtotal: 22685.36,
+    discount: 196,
+    tax_amount: 4083.36,
+    grand_total: 26768.72,
+    paid_amount: 26768.72,
+    balance_amount: 0,
+    price_snapshot: {
+      fee_paise: 2288136,
+      discount_paise: 19600,
+      base_paise: 2268536,
+      gst_paise: 408336,
+      pass_through_paise: 0,
+    },
+  });
+
+  assert.equal(amounts.standardServiceFeePaise, 2288136);
+  assert.equal(amounts.discountPaise, 19600);
+  assert.equal(amounts.netServiceFeePaise, 2268536);
+  assert.equal(amounts.taxableValuePaise, 2268536);
+  assert.equal(amounts.passThroughPaise, 0);
+  assert.equal(amounts.grandTotalPaise, 2676872);
+  assert.equal(amounts.balancePaise, 0);
+
+  const legacyAmounts = invoiceAmounts({
+    total_amount: 22881.36,
+    subtotal: 22685.36,
+    discount: 196,
+    tax_amount: 4083.36,
+    grand_total: 26768.72,
+    paid_amount: 26768.72,
+    balance_amount: 0,
+  });
+  assert.equal(legacyAmounts.standardServiceFeePaise, 2288136);
+  assert.equal(legacyAmounts.netServiceFeePaise, 2268536);
 });
 
 test('malformed snapshot string falls back to legacy path', () => {

@@ -41,10 +41,13 @@ const customerController = {
   // PUT /api/customers/:id
   update: async (req, res) => {
     try {
-      const customer = await customerService.updateCustomer(req.params.id, req.body);
+      const customer = await customerService.updateCustomer(req.params.id, req.body, {
+        role: req.user?.role,
+        userId: req.user?.id || req.user?.userId,
+      });
       res.json({ success: true, customer });
     } catch (err) {
-      res.status(400).json({ success: false, message: err.message });
+      res.status(err.status || 400).json({ success: false, message: err.message });
     }
   },
 

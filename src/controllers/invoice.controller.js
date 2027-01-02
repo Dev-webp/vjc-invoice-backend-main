@@ -227,26 +227,12 @@ const invoiceController = {
     }
   },
 
-  // NEW — Agreement PDF by token, no login required (Ops Portal / counselor
-  // opens this link directly).
+  // Legacy token now redirects to the OTP-protected agreement page.
   agreementPdfByToken: async (req, res) => {
     try {
-      const { pdfBuffer, invoice_number } = await invoiceService.getAgreementPdfBufferByToken(req.params.token);
-      res.set({
-        'Content-Type': 'application/pdf',
-        'Content-Disposition': `inline; filename="Agreement-${invoice_number}.pdf"`,
-        'Content-Length': pdfBuffer.length,
-      });
-      res.send(pdfBuffer);
+      res.redirect(302, await invoiceService.getSecureAgreementLinkForLegacyToken(req.params.token));
     } catch (err) {
-      res.status(400).send(`
-        <html>
-          <body style="font-family:Arial; text-align:center; padding:50px;">
-            <h1 style="color:#d32f2f;">❌ Error</h1>
-            <p>${err.message}</p>
-          </body>
-        </html>
-      `);
+      res.status(404).send('Secure agreement not found');
     }
   },
 
@@ -260,30 +246,12 @@ const invoiceController = {
     }
   },
 
-  // ▼▼▼ NEW — paste this whole block here ▼▼▼
+  // Legacy links resolve only to a secure agreement record; they never sign directly.
   agreementSignPage: async (req, res) => {
     try {
-      const pageHtml = await invoiceService.getAgreementSignPageHtml(req.params.token);
-      res.send(pageHtml);
+      res.redirect(302, await invoiceService.getSecureAgreementLinkForLegacyToken(req.params.token));
     } catch (err) {
-      res.status(400).send(`
-        <html>
-          <body style="font-family:Arial; text-align:center; padding:50px;">
-            <h1 style="color:#d32f2f;">❌ Error</h1>
-            <p>${err.message}</p>
-          </body>
-        </html>
-      `);
-    }
-  },
-
-  agreementSignSubmit: async (req, res) => {
-    try {
-      const { signature, signedName } = req.body;
-      await invoiceService.signAgreementByToken(req.params.token, { signature, signedName });
-      res.json({ success: true });
-    } catch (err) {
-      res.status(400).json({ success: false, message: err.message });
+      res.status(404).send('Secure agreement not found');
     }
   },
 

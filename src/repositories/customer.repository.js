@@ -131,22 +131,43 @@ RETURNING *`,
   },
 
   // Update customer
-  update: async (id, data) => {
+  update: async (id, data, contactAudit = null) => {
     const {
       name, email, phone, company, type, status,
       address, city, state, pincode, gstin, notes
     } = data;
 
-    const result = await pool.query(
-      `UPDATE customers SET
-        name=$1, email=$2, phone=$3, company=$4, type=$5,
-        status=$6, address=$7, city=$8, state=$9, pincode=$10,
-        gstin=$11, notes=$12, updated_at=NOW()
-       WHERE id=$13 RETURNING *`,
-      [name, email, phone, company, type, status,
-       address, city, state, pincode, gstin, notes, id]
-    );
-    return result.rows[0];
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await client.query(
+        `UPDATE customers SET
+          name=$1, email=$2, phone=$3, company=$4, type=$5,
+          status=$6, address=$7, city=$8, state=$9, pincode=$10,
+          gstin=$11, notes=$12, updated_at=NOW()
+         WHERE id=$13 RETURNING *`,
+        [name, email, phone, company, type, status,
+         address, city, state, pincode, gstin, notes, id]
+      );
+      if (contactAudit && result.rows[0]) {
+        await client.query(
+          `INSERT INTO customer_contact_change_events
+             (customer_id, changed_by, changed_by_role, change_reason, old_email, new_email, old_phone, new_phone)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+          [
+            id, contactAudit.userId, contactAudit.role, contactAudit.reason,
+            contactAudit.oldEmail, contactAudit.newEmail, contactAudit.oldPhone, contactAudit.newPhone,
+          ]
+        );
+      }
+      await client.query('COMMIT');
+      return result.rows[0];
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
   },
 
   // Delete customer

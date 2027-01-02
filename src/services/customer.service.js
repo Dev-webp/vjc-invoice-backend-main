@@ -53,10 +53,47 @@ return { customers, stats, total, page, totalPages };
   }
 },
 
-  updateCustomer: async (id, data) => {
+  updateCustomer: async (id, data, actor = {}) => {
     const customer = await customerRepository.getById(id);
     if (!customer) throw new Error('Customer not found');
-    return await customerRepository.update(id, data);
+    const oldEmail = String(customer.email || '').trim();
+    const newEmail = String(data.email === undefined ? oldEmail : data.email || '').trim();
+    const oldPhone = String(customer.phone || '').trim();
+    const newPhone = String(data.phone === undefined ? oldPhone : data.phone || '').trim();
+    const emailChanged = oldEmail.toLowerCase() !== newEmail.toLowerCase();
+    const phoneChanged = oldPhone !== newPhone;
+    let contactAudit = null;
+
+    if (emailChanged || phoneChanged) {
+      const role = String(actor.role || '').toLowerCase();
+      if (!['chairman', 'mis-executive'].includes(role)) {
+        const error = new Error('Only MIS or Chairman can change a registered email or mobile number');
+        error.status = 403;
+        throw error;
+      }
+      if (emailChanged && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
+        const error = new Error('Enter a valid registered email address');
+        error.status = 400;
+        throw error;
+      }
+      const reason = String(data.contact_change_reason || '').trim();
+      if (reason.length < 5) {
+        const error = new Error('Provide a reason of at least 5 characters for changing the registered contact details');
+        error.status = 400;
+        throw error;
+      }
+      contactAudit = {
+        userId: actor.userId || null,
+        role,
+        reason,
+        oldEmail,
+        newEmail,
+        oldPhone,
+        newPhone,
+      };
+    }
+
+    return customerRepository.update(id, { ...customer, ...data, email: newEmail, phone: newPhone }, contactAudit);
   },
 
   deleteCustomer: async (id) => {

@@ -49,6 +49,68 @@ const taxBreakdown = (invoice) => {
   };
 };
 
+const invoiceAmounts = (invoice) => {
+  const snapshot = parseSnapshot(invoice.price_snapshot);
+  const items = (() => {
+    if (Array.isArray(invoice.items)) return invoice.items;
+    if (typeof invoice.items !== 'string') return [];
+    try {
+      const parsed = JSON.parse(invoice.items);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  })();
+  const discountPaise = snapshot?.discount_paise !== undefined
+    ? Number(snapshot.discount_paise)
+    : toPaise(invoice.discount || 0);
+  const hasFeeSnapshot = snapshot?.fee_paise !== undefined;
+  const feePaise = snapshot?.fee_paise !== undefined
+    ? Number(snapshot.fee_paise)
+    : toPaise(invoice.total_amount ?? invoice.subtotal ?? 0);
+  const additionalTaxablePaise = Number(snapshot?.additional_taxable_paise || 0);
+  const standardServiceFeePaise = hasFeeSnapshot
+    ? feePaise + additionalTaxablePaise
+    : Math.max(
+      feePaise,
+      toPaise(invoice.subtotal || 0) + discountPaise
+    );
+  const netServiceFeePaise = Math.max(standardServiceFeePaise - discountPaise, 0);
+  const taxPaise = snapshot?.gst_paise !== undefined
+    ? Number(snapshot.gst_paise)
+    : toPaise(invoice.tax_amount || 0);
+  const taxableValuePaise = snapshot?.base_paise !== undefined
+    ? Number(snapshot.base_paise)
+    : invoice.invoice_type === 'Including Tax'
+      ? Math.max(netServiceFeePaise - taxPaise, 0)
+      : toPaise(invoice.subtotal ?? netServiceFeePaise / 100);
+  const passThroughPaise = snapshot?.pass_through_paise !== undefined
+    ? Number(snapshot.pass_through_paise)
+    : items
+      .filter((item) => item && item.taxable === false)
+      .reduce((sum, item) => sum + toPaise(item.amount || 0), 0);
+  const grandTotalPaise = toPaise(invoice.grand_total ?? invoice.total_amount ?? 0);
+  const paidPaise = toPaise(invoice.paid_amount || 0);
+  const balancePaise = Math.max(
+    invoice.balance_amount !== undefined && invoice.balance_amount !== null
+      ? toPaise(invoice.balance_amount)
+      : grandTotalPaise - paidPaise,
+    0
+  );
+
+  return {
+    standardServiceFeePaise,
+    discountPaise,
+    netServiceFeePaise,
+    passThroughPaise,
+    taxableValuePaise,
+    taxPaise,
+    grandTotalPaise,
+    paidPaise,
+    balancePaise,
+  };
+};
+
 // Line items to show on the customer PDF. Zero-value lines are hidden (spec section 04).
 const visibleLines = (items) => {
   const list = Array.isArray(items) ? items : [];
@@ -59,4 +121,4 @@ const visibleLines = (items) => {
   };
 };
 
-module.exports = { parseSnapshot, formatRate, taxBreakdown, visibleLines };
+module.exports = { parseSnapshot, formatRate, taxBreakdown, invoiceAmounts, visibleLines };

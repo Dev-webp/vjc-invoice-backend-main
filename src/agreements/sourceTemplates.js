@@ -3,6 +3,7 @@ const { esc, dotDate, longDate: formatLongDate, slashDate } = require('./html');
 const { formatIndian, rupeesInWords } = require('../utils/amountWords');
 const { getBranch } = require('./branches');
 const { renderWitnessBlock } = require('./witnesses');
+const { invoiceDetailsRows } = require('./invoiceDetails');
 
 const amount = (value) => {
   const number = Number(value);
@@ -201,7 +202,6 @@ const formatSourcePage = (source, pageIndex, fields, serviceKey) => {
     if (detailsIndex >= 0) {
       let insertAt = detailsIndex + 1;
       while (blocks[insertAt]?.type === 'serviceField') insertAt += 1;
-      const money = (value) => `₹${amount(value)}`;
       const existingRows = blocks.slice(detailsIndex + 1, insertAt).filter((block) => (
         !/^(?:total amount|paid amount and date|due amount and date|due amount and due date)$/i.test(block.label)
       ));
@@ -216,30 +216,16 @@ const formatSourcePage = (source, pageIndex, fields, serviceKey) => {
         CANADA_PR: 'Canada PR',
       };
       const serviceLabel = serviceLabels[serviceKey] || sourceService?.value || fields.service_label;
-      const paymentMode = sourcePaymentMode?.value || fields.payment_mode || 'Online / Cash';
-      const paidDate = dotDate(fields.paid_date);
-      const paymentsReceived = Number(fields.payments_received ?? fields.paid_amount);
-      const outstandingBalance = Number(fields.outstanding_balance ?? fields.due_amount);
-      const dueDate = outstandingBalance > 0 ? dotDate(fields.due_date) : '';
-      const invoiceRows = [
-        ['Service', serviceLabel],
-        ['Payment mode', paymentMode],
-        ['Service charges', money(fields.service_charges)],
-      ];
-      if (Number(fields.approved_discount) > 0) {
-        invoiceRows.push(['Approved discount (if any)', money(fields.approved_discount)]);
-      }
-      invoiceRows.push(
-        ['GST', `${money(fields.gst_amount)}${fields.gst_percent ? ` (${fields.gst_percent}%)` : ''}`],
-        ['Total amount', money(fields.total_amount)],
-        ['Payments received', `${money(paymentsReceived)}${paymentsReceived > 0 ? ` on ${paidDate}` : ' (no payments received)'}`],
-        ['Outstanding balance', `${money(outstandingBalance)}${outstandingBalance > 0 ? ` due on ${dueDate}` : ' (no balance due)'}`],
-      );
-      const serviceRows = invoiceRows.map(([label, value]) => ({ type: 'serviceField', label, value }));
+      const invoiceRows = invoiceDetailsRows({
+        ...fields,
+        service_line_label: serviceLabel,
+        payment_mode: sourcePaymentMode?.value || fields.payment_mode,
+      });
+      const serviceRows = invoiceRows.map(({ label, value }) => ({ type: 'serviceField', label, value }));
       blocks.splice(detailsIndex + 1, insertAt - detailsIndex - 1, {
         type: 'serviceDetailsTable',
         rows: serviceRows,
-        note: 'Service charges, approved discounts, GST, payments received, outstanding balance and due dates are automatically fetched from the approved invoice.',
+        note: 'Service charges, approved discounts and codes, Visa / Third-Party Charges, GST, payments received, outstanding balance and due dates are automatically fetched from the approved invoice.',
       });
 
       const currentDetailsIndex = blocks.findIndex((block) => (
@@ -419,8 +405,9 @@ const replacePageFields = (source, fields, serviceKey, pageIndex) => {
 const rebalancePages = (serviceKey, sourcePages) => {
   const pages = [...sourcePages];
   const moveTailToNext = (pageIndex, marker) => {
+    if (!pages[pageIndex] || !pages[pageIndex + 1]) return;
     const start = pages[pageIndex].indexOf(marker);
-    if (start < 0) throw new Error(`Unable to rebalance ${serviceKey}: missing page-break marker "${marker}"`);
+    if (start < 0) return;
     const moved = pages[pageIndex].slice(start).trim();
     pages[pageIndex] = pages[pageIndex].slice(0, start).trimEnd();
     pages[pageIndex + 1] = `${moved}\n${pages[pageIndex + 1]}`;
@@ -429,7 +416,7 @@ const rebalancePages = (serviceKey, sourcePages) => {
   if (serviceKey === 'CANADA_DEPENDENT') moveTailToNext(1, '7. CONFIDENTIALITY\n');
   if (serviceKey === 'RESUME_MARKETING') {
     moveTailToNext(1, '11.\nVJC is a private limited company providing advice');
-    pages[2] = `3. OTHER TERMS AND CONDITIONS (CONTINUED)\n${pages[2]}`;
+    if (pages[2]) pages[2] = `3. OTHER TERMS AND CONDITIONS (CONTINUED)\n${pages[2]}`;
   }
 
   return pages;
@@ -440,8 +427,8 @@ module.exports = Object.fromEntries(Object.entries(sources).map(([serviceKey, so
   {
     SERVICE_KEY: serviceKey,
     VERSION: 1,
-    pages: (fields) => {
-      const pages = rebalancePages(serviceKey, source.pages).map((page, index) =>
+    pages: (fields, contentPages = source.pages) => {
+      const pages = rebalancePages(serviceKey, contentPages).map((page, index) =>
         `<div class="sourceText${serviceKey === 'GOC_PDF' ? ' gocSource' : ''}${serviceKey === 'RESUME_MARKETING' ? ' resumeMarketing' : ''}">${formatSourcePage(replacePageFields(page, fields, serviceKey, index), index, fields, serviceKey)}</div>`);
       const lastPage = pages.length - 1;
       if (!pages[lastPage].includes('class="witnessBlock"')) {

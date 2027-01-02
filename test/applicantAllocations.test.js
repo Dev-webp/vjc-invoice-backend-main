@@ -49,6 +49,65 @@ test('allocates invoice financial totals proportionally across assigned service 
   assert.equal(result.allocations.reduce((sum, entry) => sum + entry.total_amount, 0), 1770);
 });
 
+test('preserves approved-invoice paise and pass-through charges in agreement allocations', () => {
+  const discounted = buildInvoiceAllocation({
+    items: [{
+      item_id: 3, description: 'Visa service', applicant_type: 'Main Applicant', quantity: 1, amount: 22685.36,
+    }],
+    price_snapshot: {
+      fee_paise: 2288136,
+      discount_paise: 19600,
+      base_paise: 2268536,
+      gst_paise: 408336,
+      pass_through_paise: 0,
+      rate_bp: 1800,
+    },
+    discount: 196,
+    tax_amount: 4083.36,
+    tax_percent: 18,
+    grand_total: 26768.72,
+    paid_amount: 26768.72,
+    balance_amount: 0,
+    pax: [{ name: 'Client', email: 'client@example.com' }],
+  }).allocations[0];
+
+  assert.equal(discounted.standard_service_fee_paise, 2288136);
+  assert.equal(discounted.approved_discount_paise, 19600);
+  assert.equal(discounted.net_service_fee_paise, 2268536);
+  assert.equal(discounted.taxable_value_paise, 2268536);
+  assert.equal(discounted.gst_amount_paise, 408336);
+  assert.equal(discounted.total_amount_paise, 2676872);
+  assert.equal(discounted.payments_received_paise, 2676872);
+  assert.equal(discounted.outstanding_balance_paise, 0);
+
+  const passThrough = buildInvoiceAllocation({
+    items: [
+      { item_id: 50, description: 'Singapore visit', applicant_type: 'Main Applicant', quantity: 1, amount: 4000 },
+      { description: 'Dummy', amount: 1000, taxable: false },
+      { description: 'Health', amount: 1000, taxable: false },
+    ],
+    price_snapshot: {
+      fee_paise: 400000,
+      discount_paise: 0,
+      base_paise: 400000,
+      gst_paise: 72000,
+      pass_through_paise: 200000,
+      rate_bp: 1800,
+    },
+    tax_amount: 720,
+    grand_total: 6720,
+    paid_amount: 4000,
+    balance_amount: 2720,
+    pax: [{ name: 'Client', email: 'client@example.com' }],
+  }).allocations[0];
+
+  assert.equal(passThrough.visa_third_party_charges_paise, 200000);
+  assert.equal(passThrough.gst_amount_paise, 72000);
+  assert.equal(passThrough.total_amount_paise, 672000);
+  assert.equal(passThrough.payments_received_paise, 400000);
+  assert.equal(passThrough.outstanding_balance_paise, 272000);
+});
+
 test('uses invoice date as a legacy payment date only when there is a paid amount', () => {
   const paidInvoice = buildInvoiceAllocation({
     items: [{ item_id: 3, description: 'Visa service', quantity: 1, amount: 1000 }],

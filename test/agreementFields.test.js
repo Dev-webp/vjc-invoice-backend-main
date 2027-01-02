@@ -104,6 +104,8 @@ test('approved invoice financial fields are fetched and cannot be overridden by 
         ...invoice,
         subtotal: 40000,
         discount: 2500,
+        approved_discount_code: 'VJC-DIS-202612-0003',
+        visa_third_party_charges: 1500,
         tax_amount: 6750,
         tax_percent: 18,
         grand_total: 44250,
@@ -118,6 +120,8 @@ test('approved invoice financial fields are fetched and cannot be overridden by 
   );
   assert.equal(f.service_charges, 40000);
   assert.equal(f.approved_discount, 2500);
+  assert.equal(f.approved_discount_code, 'VJC-DIS-202612-0003');
+  assert.equal(f.visa_third_party_charges, 1500);
   assert.equal(f.gst_amount, 6750);
   assert.equal(f.payments_received, 30000);
   assert.equal(f.outstanding_balance, 12000);
@@ -212,13 +216,20 @@ test('only drafts can be edited or generated', () => {
   }
 });
 
-test('signed copy only after Generated; cancel is chairman only', () => {
+test('signed copy only after Generated; chairman can cancel generated or signed agreements', () => {
   assert.equal(R.canUploadSigned({ status: 'Generated' }), true);
   assert.equal(R.canUploadSigned({ status: 'Draft' }), false);
   assert.equal(R.canUploadSigned({ status: 'Signed' }), false);
+  assert.equal(R.canUploadSignedFile({ status: 'Generated' }), true);
+  assert.equal(R.canUploadSignedFile({ status: 'Signed' }), true);
+  assert.equal(R.canUploadSignedFile({ status: 'Draft' }), false);
+  assert.equal(R.canUploadSignedFile({ status: 'Cancelled' }), false);
   assert.equal(R.canCancel({ status: 'Generated' }, 'chairman'), true);
+  assert.equal(R.canCancel({ status: 'Signed' }, 'chairman'), true);
   assert.equal(R.canCancel({ status: 'Generated' }, 'consultant'), false);
+  assert.equal(R.canCancel({ status: 'Signed' }, 'consultant'), false);
   assert.equal(R.canCancel({ status: 'Draft' }, 'chairman'), false);
+  assert.equal(R.canCancel({ status: 'Cancelled' }, 'chairman'), false);
 });
 
 test('case officer needs a Signed agreement for that service', () => {

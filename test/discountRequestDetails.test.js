@@ -171,8 +171,11 @@ test('approved discount invoice calculates taxable add-ons and no-GST expenses',
   };
   const pool = {
     query: async (sql) => {
-      if (sql.includes('SELECT id, lead_id FROM customers')) return { rows: [{ id: 9, lead_id: 12 }] };
+      if (sql.includes('SELECT id, lead_id, type, gstin FROM customers')) return { rows: [{ id: 9, lead_id: 12 }] };
       if (sql.includes('FROM discount_requests')) return { rows: [request] };
+      if (sql.includes('SELECT id, gst_rate_bp, sac FROM items')) {
+        return { rows: [{ id: 3, gst_rate_bp: 1800, sac: '998599' }, { id: 4, gst_rate_bp: 1800, sac: '998599' }] };
+      }
       if (sql.includes('SELECT id, agreement_service_key FROM items')) {
         return { rows: [{ id: 3, agreement_service_key: 'GOC' }, { id: 4, agreement_service_key: 'VISA_GENERAL' }] };
       }
@@ -273,8 +276,11 @@ test('inclusive discount invoice keeps pass-through expenses outside GST', async
   };
   const pool = {
     query: async (sql) => {
-      if (sql.includes('SELECT id, lead_id FROM customers')) return { rows: [{ id: 9, lead_id: 12 }] };
+      if (sql.includes('SELECT id, lead_id, type, gstin FROM customers')) return { rows: [{ id: 9, lead_id: 12 }] };
       if (sql.includes('FROM discount_requests')) return { rows: [request] };
+      if (sql.includes('SELECT id, gst_rate_bp, sac FROM items')) {
+        return { rows: [{ id: 3, gst_rate_bp: 1800, sac: '998599' }, { id: 4, gst_rate_bp: 1800, sac: '998599' }] };
+      }
       if (sql.includes('SELECT id, agreement_service_key FROM items')) {
         return { rows: [{ id: 3, agreement_service_key: 'GOC' }, { id: 4, agreement_service_key: 'VISA_GENERAL' }] };
       }
@@ -343,15 +349,19 @@ test('approved discount invoice rejects add-on lines changed after the request',
     expires_at: new Date(Date.now() + 60 * 60 * 1000),
     fee_paise: 100000,
     approved_paise: 10000,
+    item_id: 3,
     price_mode: 'exclusive',
     gst_rate_bp: 1800,
-    pax: [],
+    pax: [{ name: 'Test Client' }],
     additional_services: [{ description: 'Translation', amount_paise: 10000 }],
     pass_through_expenses: [],
   };
   const pool = {
     query: async (sql) => {
-      if (sql.includes('SELECT id, lead_id FROM customers')) return { rows: [{ id: 9, lead_id: 12 }] };
+      if (sql.includes('SELECT id, lead_id, type, gstin FROM customers')) return { rows: [{ id: 9, lead_id: 12 }] };
+      if (sql.includes('SELECT id, gst_rate_bp, sac FROM items')) {
+        return { rows: [{ id: 3, gst_rate_bp: 1800, sac: '998599' }] };
+      }
       if (sql.includes('FROM discount_requests')) return { rows: [request] };
       throw new Error(`Unexpected query: ${sql}`);
     },
@@ -377,10 +387,17 @@ test('approved discount invoice rejects add-on lines changed after the request',
     discount: 100,
     tax_percent: 18,
     items: [
-      { description: 'Visa Service', amount: 1000, taxable: true },
+      {
+        line_key: 'primary', item_id: 3, description: 'Visa Service',
+        applicant_type: 'Main Applicant', quantity: 1, unit_price: 1000,
+        amount: 1000, taxable: true,
+      },
       { description: 'Translation', amount: 101, taxable: true },
     ],
-    pax: [],
+    pax: [{
+      name: 'Test Client', email: 'client@example.com',
+      applicant_type: 'Main Applicant', service_line_keys: ['primary'],
+    }],
     discount_request_id: 21,
   }, { id: 7, role: 'consultant' }), /must match the approved discount request/);
   assert.equal(createCalled, false);
@@ -390,7 +407,7 @@ test('invoice creation rejects incomplete applicant/service assignments on the s
   let createCalled = false;
   const pool = {
     query: async (sql) => {
-      if (sql.includes('SELECT id, lead_id FROM customers')) return { rows: [{ id: 9, lead_id: 12 }] };
+      if (sql.includes('SELECT id, lead_id, type, gstin FROM customers')) return { rows: [{ id: 9, lead_id: 12 }] };
       throw new Error(`Unexpected query: ${sql}`);
     },
   };
@@ -433,4 +450,102 @@ test('invoice creation rejects incomplete applicant/service assignments on the s
     }],
   }, { id: 7, role: 'consultant' }), /Applicant\/service allocation is incomplete/);
   assert.equal(createCalled, false);
+});
+
+test('regular invoice uses catalog GST regardless of payment mode and requires policy acknowledgment', async (t) => {
+  const createdInvoices = [];
+  const pool = {
+    query: async (sql) => {
+      if (sql.includes('SELECT id, lead_id, type, gstin FROM customers')) return { rows: [{ id: 9, lead_id: 12 }] };
+      if (sql.includes('SELECT id, gst_rate_bp, sac FROM items')) {
+        return { rows: [{ id: 3, gst_rate_bp: 1800, sac: '998599' }] };
+      }
+      if (sql.includes('SELECT id, agreement_service_key FROM items')) {
+        return { rows: [{ id: 3, agreement_service_key: 'VISA_GENERAL' }] };
+      }
+      if (sql.includes('SELECT name FROM users')) return { rows: [{ name: 'Consultant' }] };
+      throw new Error(`Unexpected query: ${sql}`);
+    },
+  };
+  const service = loadWithMocks(t, '../src/services/invoice.service', [
+    ['../src/repositories/invoice.repository', {
+      create: async (invoice) => {
+        createdInvoices.push(invoice);
+        return { ...invoice, id: 40 + createdInvoices.length };
+      },
+    }],
+    ['../src/models/invoice', {
+      generateInvoiceNumber: async () => 'INV1000',
+      generateToken: () => 'chairman-token',
+    }],
+    ['../src/services/email.service', { sendChairmanApprovalMail: async () => {} }],
+    ['../src/config/db', pool],
+  ]);
+  service.getInvoicePdfBuffer = async () => ({ pdfBuffer: Buffer.from('pdf') });
+
+  const invoiceData = {
+    customer_id: 9,
+    customer_name: 'Test Customer',
+    customer_email: 'customer@example.com',
+    lead_id: 12,
+    created_by: 7,
+    invoice_type: 'Excluding Tax',
+    currency: 'INR',
+    invoice_date: '2026-12-31',
+    payment_mode: 'Cash',
+    total_amount: 1000,
+    discount: 100,
+    tax_percent: 0,
+    paid_amount: 0,
+    items: [{
+      line_key: 'primary', item_id: 3, description: 'Visa Service',
+      applicant_type: 'Main Applicant', quantity: 1, unit_price: 1000,
+      amount: 1000, taxable: true,
+    }],
+    pax: [{
+      name: 'Test Customer', email: 'customer@example.com',
+      applicant_type: 'Main Applicant', service_line_keys: ['primary'],
+    }],
+  };
+
+  await service.createInvoice(invoiceData, { id: 7, role: 'consultant' });
+  assert.equal(createdInvoices[0].tax_percent, 18);
+  assert.equal(createdInvoices[0].tax_amount, 162);
+  assert.equal(createdInvoices[0].grand_total, 1062);
+  assert.equal(createdInvoices[0].price_snapshot.rate_bp, 1800);
+  assert.equal(createdInvoices[0].items[0].sac, '998599');
+
+  await service.createInvoice({
+    ...invoiceData,
+    invoice_type: 'Including Tax',
+    discount: 0,
+    items: [
+      ...invoiceData.items,
+      { description: 'Dummy tickets', amount: 50, taxable: false },
+    ],
+  }, { id: 7, role: 'consultant' });
+  assert.equal(createdInvoices[1].grand_total, 1050);
+  assert.equal(createdInvoices[1].price_snapshot.pass_through_paise, 5000);
+
+  for (const payment_mode of ['Bank Transfer', 'UPI']) {
+    await service.createInvoice({
+      ...invoiceData,
+      payment_mode,
+    }, { id: 7, role: 'consultant' });
+  }
+  for (const invoice of createdInvoices.slice(2)) {
+    assert.equal(invoice.tax_percent, 18);
+    assert.equal(invoice.tax_amount, 162);
+    assert.equal(invoice.grand_total, 1062);
+  }
+
+  await assert.rejects(
+    service.createInvoice({
+      ...invoiceData,
+      paid_amount: 100,
+      payment_date: '2026-12-31',
+    }, { id: 7, role: 'consultant' }),
+    /received and accepted the refund policy/
+  );
+  assert.equal(createdInvoices.length, 4);
 });

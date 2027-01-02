@@ -57,6 +57,9 @@ const recordReceipt = async ({ paymentId, data: raw, actorId, idempotencyKey }) 
     paid_date: raw.paid_date ?? raw.paymentDate,
     payment_mode: raw.payment_mode ?? raw.paymentMethod,
   };
+  if (data.refund_policy_acknowledged !== true) {
+    throw new Error('Confirm that the customer received and accepted the refund policy before recording payment');
+  }
   const errors = rules.validateReceipt(data);
   if (errors.length) throw new Error(errors.join('; '));
 
@@ -84,8 +87,10 @@ const recordReceipt = async ({ paymentId, data: raw, actorId, idempotencyKey }) 
     const ins = await client.query(
       `INSERT INTO payment_entries
          (invoice_id, payment_id, amount, payment_mode, reference, paid_date, note,
-          verification_status, recorded_by, idempotency_key)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,'Recorded',$8,$9)
+          verification_status, recorded_by, idempotency_key,
+          refund_policy_acknowledged, refund_policy_acknowledged_at,
+          refund_policy_acknowledged_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,'Recorded',$8,$9,TRUE,NOW(),$8)
        RETURNING *`,
       [inv.id, payment.id, Number(data.amount), data.paymentMethod || data.payment_mode || null,
        data.reference || null, data.paymentDate || data.paid_date || null,
@@ -102,6 +107,9 @@ const verifyReceipt = async ({ entryId, actorId }) => {
     const entry = er.rows[0];
     if (entry.verification_status === 'Verified') {
       return { entry, alreadyVerified: true };
+    }
+    if (entry.refund_policy_acknowledged !== true) {
+      throw new Error('Refund-policy acceptance must be confirmed before payment verification');
     }
 
     const ir = await client.query('SELECT * FROM invoices WHERE id = $1 FOR UPDATE', [entry.invoice_id]);

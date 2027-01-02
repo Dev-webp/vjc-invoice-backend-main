@@ -312,15 +312,18 @@ const measureSignZones = () => {
 const render = async (serviceKey, fields, defaults = {}, opts = {}) => {
   const t = TEMPLATES[serviceKey];
   if (!t) throw new Error(`No agreement template for ${serviceKey}`);
-  const html = buildHtml(t.pages(withWords(fields)), {
+  const templateVersion = Number.isInteger(opts.templateVersion) && opts.templateVersion > 0
+    ? opts.templateVersion
+    : t.VERSION;
+  const html = buildHtml(t.pages(withWords(fields), opts.templatePages), {
     offsetX: defaults.print_offset_x_mm, offsetY: defaults.print_offset_y_mm, frame: opts.frame === true,
     signature: opts.signature || null, signatureName: opts.signatureName || '',
     consultantSignature: fields.consultant_signature || null,
     firstPageNormal: true, branchKey: fields.branch_key, continuous: true,
   });
-  if (opts.htmlOnly) return { html, pdf: null, version: t.VERSION, signZones: null };
+  if (opts.htmlOnly) return { html, pdf: null, version: templateVersion, signZones: null };
   const r = await generateExactA4Pdf(html, { prepare: paginateAgreementPages, check: overflowCheck, measure: measureSignZones });
-  return { html, pdf: r.pdf, version: t.VERSION, signZones: r.measurements };
+  return { html, pdf: r.pdf, version: templateVersion, signZones: r.measurements };
 };
 
 // One test page for the printer: a ruler in mm, the page-1 text start line and the footer boxes.
